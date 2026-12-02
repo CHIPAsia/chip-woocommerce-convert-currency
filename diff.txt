@@ -1,0 +1,379 @@
+ .gitattributes                            |  1 +
+ .github/workflows/build-zip.yml           |  2 +-
+ .github/workflows/plugin-check.yml        |  8 +--
+ .github/workflows/prepare-release.yml     |  2 +-
+ .github/workflows/release-zip.yml         |  2 +-
+ CLAUDE.md => AGENTS.md                    |  5 +-
+ changelog.txt                             |  5 +-
+ chip-woo-convert-currency.php             |  6 +--
+ includes/class-chipwooconvertcurrency.php | 11 +++-
+ readme.txt                                |  8 +--
+ scripts/bump-version.sh                   | 27 +++++++++-
+ tests/ChipWooConvertCurrencyTest.php      | 90 ++++++++++++++++++++++++++++---
+ 12 files changed, 140 insertions(+), 27 deletions(-)
+
+diff --git a/.gitattributes b/.gitattributes
+index 8ff90e3..70762bd 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -21,6 +21,7 @@ webpack.config.js export-ignore
+ .prettierrc export-ignore
+ README.md export-ignore
+ CLAUDE.md export-ignore
++AGENTS.md export-ignore
+ resources/ export-ignore
+ scripts/ export-ignore
+ phpunit.xml.dist export-ignore
+diff --git a/.github/workflows/build-zip.yml b/.github/workflows/build-zip.yml
+index f68aebf..532308b 100644
+--- a/.github/workflows/build-zip.yml
++++ b/.github/workflows/build-zip.yml
+@@ -12,7 +12,7 @@ jobs:
+     runs-on: ubuntu-latest
+     steps:
+     - name: Checkout
+-      uses: actions/checkout@v6
++      uses: actions/checkout@v7
+ 
+     - name: Generate zip
+       run: |
+diff --git a/.github/workflows/plugin-check.yml b/.github/workflows/plugin-check.yml
+index 069fd9a..11b5be5 100644
+--- a/.github/workflows/plugin-check.yml
++++ b/.github/workflows/plugin-check.yml
+@@ -19,11 +19,11 @@ jobs:
+     strategy:
+       fail-fast: false
+       matrix:
+-        php-version: ['7.4', '8.0', '8.2', '8.4']
++        php-version: ['7.4', '8.0', '8.2', '8.4', '8.5', '8.6']
+ 
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@v6
++        uses: actions/checkout@v7
+ 
+       - name: Setup PHP ${{ matrix.php-version }}
+         uses: shivammathur/setup-php@v2
+@@ -50,7 +50,7 @@ jobs:
+     runs-on: ubuntu-latest
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@v6
++        uses: actions/checkout@v7
+ 
+       - name: Setup PHP
+         uses: shivammathur/setup-php@v2
+@@ -73,7 +73,7 @@ jobs:
+     runs-on: ubuntu-latest
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@v6
++        uses: actions/checkout@v7
+ 
+       - name: Setup PHP
+         uses: shivammathur/setup-php@v2
+diff --git a/.github/workflows/prepare-release.yml b/.github/workflows/prepare-release.yml
+index 9f24025..697e096 100644
+--- a/.github/workflows/prepare-release.yml
++++ b/.github/workflows/prepare-release.yml
+@@ -18,7 +18,7 @@ jobs:
+ 
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@v6
++        uses: actions/checkout@v7
+         with:
+           fetch-depth: 0
+           token: ${{ secrets.GITHUB_TOKEN }}
+diff --git a/.github/workflows/release-zip.yml b/.github/workflows/release-zip.yml
+index dc091eb..7359d8d 100644
+--- a/.github/workflows/release-zip.yml
++++ b/.github/workflows/release-zip.yml
+@@ -14,7 +14,7 @@ jobs:
+ 
+     steps:
+       - name: Checkout code
+-        uses: actions/checkout@v6
++        uses: actions/checkout@v7
+ 
+       - name: Extract version from tag
+         id: vars
+diff --git a/CLAUDE.md b/AGENTS.md
+similarity index 95%
+rename from CLAUDE.md
+rename to AGENTS.md
+index 25aa34b..b6ccc37 100644
+--- a/CLAUDE.md
++++ b/AGENTS.md
+@@ -1,6 +1,6 @@
+-# CLAUDE.md
++# AGENTS.md
+ 
+-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
++This file provides guidance to AI coding agents working in this repository.
+ 
+ ## Project Overview
+ 
+@@ -103,6 +103,7 @@ CI runs on pushes and PRs to `main`:
+ 
+ ## Important Notes
+ 
++- **`readme.txt` carries only the current release.** WordPress.org renders the changelog from `readme.txt`, so it must hold exactly one version entry; `changelog.txt` keeps the full history.
+ - **Version consistency**: The plugin version appears in four places — the file header in `chip-woo-convert-currency.php`, `readme.txt` (`Stable tag:`), `changelog.txt`, and the `CHIP_WCC_MODULE_VERSION` constant. Keep them in sync when bumping versions. Use `scripts/bump-version.sh` to automate this.
+ - **Error handling**: If rate fetching fails, `get_current_conversion()` throws an exception. This is intentional — it prevents buyers from paying an incorrect amount.
+ - **Line endings**: `.gitattributes` enforces LF for `.php`, `.js`, `.css`, `.txt`, and `.md` files.
+diff --git a/changelog.txt b/changelog.txt
+index 6da37a7..e57ce09 100644
+--- a/changelog.txt
++++ b/changelog.txt
+@@ -1,3 +1,6 @@
++= 1.3.2 2026-08-23 =
++* Fix - Only disable refunds for orders that used currency conversion (non-MYR). MYR orders are now refunded normally by the CHIP gateway.
++
+ = 1.3.1 2026-08-20 =
+ * Fix - Remove legacy wc_ hook registrations to silence deprecation notices with CHIP for WooCommerce 2.x
+ 
+@@ -20,4 +23,4 @@
+ 
+ = 1.0.0 2022-10-25 =
+ 
+-* Added - Initial release.
+\ No newline at end of file
++* Added - Initial release.
+diff --git a/chip-woo-convert-currency.php b/chip-woo-convert-currency.php
+index 1e556e8..4db382f 100644
+--- a/chip-woo-convert-currency.php
++++ b/chip-woo-convert-currency.php
+@@ -10,21 +10,21 @@
+  * Plugin Name: CHIP Woo Convert Currency
+  * Plugin URI: https://wordpress.org/plugins/chip-woo-convert-currency/
+  * Description: Convert unsupported currency to MYR for CHIP for WooCommerce.
+- * Version: 1.3.1
++ * Version: 1.3.2
+  * Author: Chip In Sdn Bhd
+  * Author URI: https://chip-in.asia
+  * Requires PHP: 7.4
+  * Requires at least: 6.3
+  *
+  * WC requires at least: 5.1
+- * WC tested up to: 10.8
++ * WC tested up to: 11.3
+  * Requires Plugins: woocommerce
+  *
+  * License: GNU General Public License v3.0
+  * License URI: https://www.gnu.org/licenses/gpl-3.0.html
+  */
+ 
+-defined( 'CHIP_WCC_MODULE_VERSION' ) || define( 'CHIP_WCC_MODULE_VERSION', 'v1.3.1' );
++defined( 'CHIP_WCC_MODULE_VERSION' ) || define( 'CHIP_WCC_MODULE_VERSION', 'v1.3.2' );
+ defined( 'CHIP_WCC_FILE' ) || define( 'CHIP_WCC_FILE', __FILE__ );
+ defined( 'CHIP_WCC_BASENAME' ) || define( 'CHIP_WCC_BASENAME', plugin_basename( CHIP_WCC_FILE ) );
+ defined( 'CHIP_WCC_URL' ) || define( 'CHIP_WCC_URL', plugin_dir_url( CHIP_WCC_FILE ) );
+diff --git a/includes/class-chipwooconvertcurrency.php b/includes/class-chipwooconvertcurrency.php
+index 6d58f86..a969617 100644
+--- a/includes/class-chipwooconvertcurrency.php
++++ b/includes/class-chipwooconvertcurrency.php
+@@ -186,8 +186,15 @@ class ChipWooConvertCurrency {
+ 	 * @param WC_Payment_Gateway $gateway     Payment gateway instance.
+ 	 * @return bool
+ 	 */
+-	public function can_refund_order( $can_refund_order, $order, $gateway ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter
+-		return false;
++	public function can_refund_order( $can_refund_order, $order, $gateway ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- $gateway kept for filter signature compatibility.
++		// Only disable refunds for orders that used currency conversion
++		// (i.e. the order's currency is not MYR). MYR orders are refunded
++		// normally by the CHIP gateway.
++		if ( 'MYR' !== $order->get_currency() ) {
++			return false;
++		}
++
++		return $can_refund_order;
+ 	}
+ 
+ 	/**
+diff --git a/readme.txt b/readme.txt
+index 234a1a4..9b22aed 100644
+--- a/readme.txt
++++ b/readme.txt
+@@ -2,8 +2,8 @@
+ Contributors: chipasia
+ Tags: chip
+ Requires at least: 6.3
+-Tested up to: 7.0
+-Stable tag: 1.3.1
++Tested up to: 7.2
++Stable tag: 1.3.2
+ Requires PHP: 7.4
+ License: GPLv3
+ License URI: http://www.gnu.org/licenses/gpl-3.0.html
+@@ -18,8 +18,8 @@ Convert unsupported currency to MYR for CHIP for WooCommerce.
+ 
+ == Changelog ==
+ 
+-= 1.3.1 2026-08-20 =
+-* Fix - Remove legacy wc_ hook registrations to silence deprecation notices with CHIP for WooCommerce 2.x
++= 1.3.2 2026-08-23 =
++* Fix - Only disable refunds for orders that used currency conversion (non-MYR). MYR orders are now refunded normally by the CHIP gateway.
+ 
+ [See changelog for all versions](https://raw.githubusercontent.com/CHIPAsia/chip-woocommerce-convert-currency/main/changelog.txt).
+ 
+diff --git a/scripts/bump-version.sh b/scripts/bump-version.sh
+index 388a826..0ae370c 100755
+--- a/scripts/bump-version.sh
++++ b/scripts/bump-version.sh
+@@ -113,9 +113,11 @@ if grep -q "^= ${NEW_VERSION} " changelog.txt; then
+ else
+     echo "📝 Adding changelog entry..."
+     export AWK_ENTRY="$CHANGELOG_ENTRY"
++    # changelog.txt is newest-first, so the new entry goes ABOVE the previous
++    # release, not below it. Inserting after NR==2 instead files the newest
++    # version under the older one and the history reads backwards.
+     awk '
+-        NR==1 { print; next }
+-        NR==2 { print; print ENVIRON["AWK_ENTRY"]; print ""; next }
++        NR==1 { print ENVIRON["AWK_ENTRY"]; print ""; print; next }
+         { print }
+     ' changelog.txt > changelog.txt.tmp
+     mv changelog.txt.tmp changelog.txt
+@@ -145,6 +147,27 @@ awk '
+ ' readme.txt > readme.txt.tmp
+ mv readme.txt.tmp readme.txt
+ 
++# ─── Verify ───
++#
++# A bump is only done when the suite agrees. The version lives in four places
++# (header, constant, Stable tag, changelog) and the tests assert they agree, so
++# running them here catches a bump that missed one before it is committed - that
++# is exactly how a stale version assertion previously reached main and turned
++# every build red.
++
++echo "🧪 Running the test suite..."
++if [ -x vendor/bin/phpunit ]; then
++    if ! vendor/bin/phpunit; then
++        echo ""
++        echo "❌ Tests failed after bumping to ${NEW_VERSION}."
++        echo "   The version may not be consistent across all files. Review the diff:"
++        echo "     git diff"
++        exit 1
++    fi
++else
++    echo "⚠️  vendor/bin/phpunit not found - skipping tests. Run 'composer install' first."
++fi
++
+ # ─── Stage changes ───
+ 
+ echo "📦 Staging changes..."
+diff --git a/tests/ChipWooConvertCurrencyTest.php b/tests/ChipWooConvertCurrencyTest.php
+index f2f698a..6db2b06 100644
+--- a/tests/ChipWooConvertCurrencyTest.php
++++ b/tests/ChipWooConvertCurrencyTest.php
+@@ -42,11 +42,47 @@ class ChipWooConvertCurrencyTest extends PHPUnit\Framework\TestCase {
+ 	}
+ 
+ 	/**
+-	 * Test that the main plugin constant is defined.
++	 * Test that the main plugin constant is defined and matches the plugin header.
++	 *
++	 * The version must not be hard-coded here: `scripts/bump-version.sh` updates
++	 * the header and the constant but knows nothing about this file, so a frozen
++	 * literal turns every version bump into a red build. The assertion below is
++	 * bump-proof - it checks the two places stay in sync, which is the property
++	 * that actually matters (a mismatch means the plugin tells WordPress one
++	 * version and its own code another).
+ 	 */
+ 	public function test_plugin_constant_defined() {
+ 		$this->assertTrue( defined( 'CHIP_WCC_MODULE_VERSION' ), 'CHIP_WCC_MODULE_VERSION should be defined.' );
+-		$this->assertEquals( 'v1.3.1', constant( 'CHIP_WCC_MODULE_VERSION' ) );
++
++		$constant = constant( 'CHIP_WCC_MODULE_VERSION' );
++		$this->assertMatchesRegularExpression(
++			'/^v\d+\.\d+\.\d+$/',
++			$constant,
++			'CHIP_WCC_MODULE_VERSION should look like vX.Y.Z.'
++		);
++
++		$header = $this->read_plugin_header_version();
++		$this->assertSame(
++			$header,
++			ltrim( $constant, 'v' ),
++			'CHIP_WCC_MODULE_VERSION should match the plugin header Version (the constant carries a leading "v", the header does not).'
++		);
++	}
++
++	/**
++	 * Read the Version from the plugin file header.
++	 *
++	 * @return string Version as written in the header (e.g. "1.3.2").
++	 */
++	private function read_plugin_header_version(): string {
++		$source = (string) file_get_contents( dirname( __DIR__ ) . '/chip-woo-convert-currency.php' );
++		$this->assertSame(
++			1,
++			preg_match( '/^[ 	]*\*[ 	]+Version:[ 	]*([0-9]+\.[0-9]+\.[0-9]+)/m', $source, $matches ),
++			'The plugin header should declare a "Version: X.Y.Z" line.'
++		);
++
++		return $matches[1];
+ 	}
+ 
+ 	/**
+@@ -78,12 +114,54 @@ class ChipWooConvertCurrencyTest extends PHPUnit\Framework\TestCase {
+ 	}
+ 
+ 	/**
+-	 * Test that can_refund_order always returns false.
++	 * Test that can_refund_order returns false for non-MYR (converted) orders.
++	 */
++	public function test_can_refund_order_returns_false_for_converted_order() {
++		$instance = $this->get_instance();
++		$order    = $this->mock_order( 'USD' );
++		$result   = $instance->can_refund_order( true, $order, null );
++		$this->assertFalse( $result, 'can_refund_order should return false for converted (non-MYR) orders.' );
++	}
++
++	/**
++	 * Test that can_refund_order preserves the incoming value for MYR orders.
+ 	 */
+-	public function test_can_refund_order_returns_false() {
++	public function test_can_refund_order_preserves_value_for_myr_order() {
+ 		$instance = $this->get_instance();
+-		$result   = $instance->can_refund_order( true, null, null );
+-		$this->assertFalse( $result, 'can_refund_order should always return false.' );
++		$order    = $this->mock_order( 'MYR' );
++		$result   = $instance->can_refund_order( true, $order, null );
++		$this->assertTrue( $result, 'can_refund_order should preserve true for MYR orders.' );
++	}
++
++	/**
++	 * Build a minimal order stub exposing get_currency().
++	 *
++	 * @param string $currency Order currency.
++	 * @return object
++	 */
++	private function mock_order( $currency ) {
++		return new class( $currency ) {
++			/** @var string */
++			private $currency;
++
++			/**
++			 * Constructor.
++			 *
++			 * @param string $currency Order currency.
++			 */
++			public function __construct( $currency ) {
++				$this->currency = $currency;
++			}
++
++			/**
++			 * Return the order currency.
++			 *
++			 * @return string
++			 */
++			public function get_currency() {
++				return $this->currency;
++			}
++		};
+ 	}
+ 
+ 	/**
