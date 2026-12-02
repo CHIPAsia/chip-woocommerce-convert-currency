@@ -99,7 +99,31 @@ CI runs on pushes and PRs to `main`:
 - `.github/workflows/plugin-check.yml` — PHP 7.4–8.4 compatibility, PHPCS (WordPress Standards), PHPUnit tests, and WordPress Plugin Check.
 - `.github/workflows/pr-summary.yml` — Auto-generates PR descriptions using AI.
 - `.github/workflows/release-zip.yml` — Auto-creates GitHub release + uploads zip when a `v*.*.*` tag is pushed.
-- `.github/workflows/prepare-release.yml` — Manual workflow dispatch to bump version, generate changelog, and open a release PR.
+
+## Releasing (done by hand — there is no release workflow)
+
+`prepare-release.yml` was removed: its AI changelog step pointed at a dead endpoint
+(`api.ollama.com` → 410 Gone) and could write that error into the changelog. Cut releases manually:
+
+```bash
+# 1. bump (updates the header, readme Stable tag, changelog.txt and CHIP_WCC_MODULE_VERSION)
+printf 'Fixed - ...\n' > /tmp/changelog-entry.txt
+./scripts/bump-version.sh --yes --changelog-file /tmp/changelog-entry.txt X.Y.Z
+
+# 2. the script drops the bullets in without a version header — add "= X.Y.Z YYYY-MM-DD ="
+#    at the top of the entry in both changelog.txt and readme.txt
+$EDITOR changelog.txt readme.txt
+
+# 3. PR, wait for CI, merge
+# 4. tag the merge commit — release-zip.yml then publishes a GitHub release with the zip
+git tag -a vX.Y.Z -m "X.Y.Z — <one line summary>"
+git push origin vX.Y.Z
+```
+
+This plugin is **not on WordPress.org** — there is no SVN deploy, the GitHub release zip is the
+release. `scripts/generate_release_notes.py <diff-file> <tag> [commits-file]` can draft the
+changelog entry; it uses the AI service when it is configured and falls back to the commit
+subjects otherwise.
 
 ## Important Notes
 
