@@ -14,3 +14,6 @@ ci-build/
 dist/
 
 test_stub.php
+diff.txt
+commits.txt
+changelog_entry.md
