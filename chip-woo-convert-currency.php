@@ -17,7 +17,7 @@
  * Requires at least: 6.3
  *
  * WC requires at least: 5.1
- * WC tested up to: 10.8
+ * WC tested up to: 11.3
  * Requires Plugins: woocommerce
  *
  * License: GNU General Public License v3.0
