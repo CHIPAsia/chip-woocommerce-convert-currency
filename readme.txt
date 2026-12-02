@@ -3,7 +3,7 @@ Contributors: chipasia
 Tags: chip
 Requires at least: 6.3
 Tested up to: 7.2
-Stable tag: 1.3.2
+Stable tag: 1.3.3
 Requires PHP: 7.4
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -18,8 +18,8 @@ Convert unsupported currency to MYR for CHIP for WooCommerce.
 
 == Changelog ==
 
-= 1.3.2 2026-08-23 =
-* Fix - Only disable refunds for orders that used currency conversion (non-MYR). MYR orders are now refunded normally by the CHIP gateway.
+= 1.3.3 2026-12-02 =
+* Compatibility - Tested up to WooCommerce 11.3, WordPress 7.2 (RC4 verified) and PHP 8.6; no code changes.
 
 [See changelog for all versions](https://raw.githubusercontent.com/CHIPAsia/chip-woocommerce-convert-currency/main/changelog.txt).
 
