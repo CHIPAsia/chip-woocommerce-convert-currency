@@ -2,7 +2,7 @@
 Contributors: chipasia
 Tags: chip
 Requires at least: 6.3
-Tested up to: 7.0
+Tested up to: 7.1.5
 Stable tag: 1.3.2
 Requires PHP: 7.4
 License: GPLv3
