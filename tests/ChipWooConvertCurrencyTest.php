@@ -18,6 +18,7 @@ class ChipWooConvertCurrencyTest extends PHPUnit\Framework\TestCase {
 	protected function setUp(): void {
 		global $_test_options;
 		$_test_options = array();
+		unset( $GLOBALS['__wcc_test_response_body'] );
 	}
 
 	/**
@@ -574,5 +575,170 @@ class ChipWooConvertCurrencyTest extends PHPUnit\Framework\TestCase {
 
 		$this->assertSame( $payload, $provider->get_rates( 'AUD' ), 'The cached AUD payload should be returned.' );
 		$this->assertFalse( $provider->get_rates( 'EUR' ), 'A cached AUD payload must not be served for EUR.' );
+	}
+
+	/**
+	 * Test that a failed BNM lookup is remembered briefly instead of hitting the
+	 * provider again on every checkout.
+	 */
+	public function test_failed_bnm_lookup_is_remembered() {
+		$provider = ChipBNMAPI::get_instance();
+
+		// The HTTP stub returns an empty body, which is not a usable payload.
+		$this->assertFalse( $provider->get_rates( 'GBP' ) );
+		$this->assertSame( 1, get_transient( 'wc_chip_amount_converter_bnm_failure_GBP' ), 'A failed lookup should be remembered.' );
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_bnm_GBP' ), 'A failed lookup must not be cached as a rate.' );
+
+		// While the mark is present the provider is not asked again.
+		$this->assertFalse( $provider->get_rates( 'GBP' ) );
+
+		// After the mark is gone, a good response is cached and clears it.
+		delete_transient( 'wc_chip_amount_converter_bnm_failure_GBP' );
+		$GLOBALS['__wcc_test_response_body'] = wp_json_encode(
+			array(
+				'data' => array(
+					array(
+						'currency_code' => 'GBP',
+						'unit'          => 1,
+						'rate'          => array( 'selling_rate' => 5.6 ),
+					),
+				),
+			)
+		);
+
+		$this->assertNotFalse( $provider->get_rates( 'GBP' ) );
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_bnm_failure_GBP' ), 'A success should clear the failure mark.' );
+	}
+
+	/**
+	 * Test that an OER error payload is neither cached as a rate nor retried on
+	 * every request.
+	 */
+	public function test_oer_does_not_cache_an_error_payload() {
+		$provider = ChipOpenExchangeRate::get_instance( 'test-key' );
+
+		$GLOBALS['__wcc_test_response_body'] = '{"error":true,"status":403,"message":"invalid base"}';
+
+		$this->assertFalse( $provider->get_rates( 'EUR' ) );
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_oer_EUR' ), 'An error payload must not be cached as a rate.' );
+		$this->assertSame( 1, get_transient( 'wc_chip_amount_converter_oer_failure_EUR' ) );
+	}
+
+	/**
+	 * Test that an HTML error page is not cached as an OER rate.
+	 */
+	public function test_oer_does_not_cache_an_html_error_page() {
+		$provider = ChipOpenExchangeRate::get_instance( 'test-key' );
+
+		$GLOBALS['__wcc_test_response_body'] = '<html><body>502 Bad Gateway</body></html>';
+
+		$this->assertFalse( $provider->get_rates( 'AUD' ) );
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_oer_AUD' ) );
+	}
+
+	/**
+	 * Test that a valid OER payload is cached.
+	 */
+	public function test_oer_caches_a_valid_payload() {
+		$provider = ChipOpenExchangeRate::get_instance( 'test-key' );
+		$payload  = '{"base":"SGD","rates":{"MYR":3.4}}';
+
+		$GLOBALS['__wcc_test_response_body'] = $payload;
+
+		$this->assertSame( $payload, $provider->get_rates( 'SGD' ) );
+		$this->assertSame( $payload, get_transient( 'wc_chip_amount_converter_oer_SGD' ) );
+	}
+
+	/**
+	 * Test that a settings save clears the cached rates of every currency, not
+	 * only the store currency, plus the failure marks.
+	 */
+	public function test_bnm_delete_transient_clears_every_currency() {
+		$provider = ChipBNMAPI::get_instance();
+
+		set_transient( 'wc_chip_amount_converter_bnm_USD', 'usd', 60 );
+		set_transient( 'wc_chip_amount_converter_bnm_EUR', 'eur', 60 );
+		set_transient( 'wc_chip_amount_converter_bnm_failure_EUR', 1, 60 );
+
+		$provider->delete_transient();
+
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_bnm_USD' ) );
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_bnm_EUR' ) );
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_bnm_failure_EUR' ) );
+	}
+
+	/**
+	 * Test that a settings save clears the OER caches of every currency.
+	 */
+	public function test_oer_delete_transient_clears_every_currency() {
+		$provider = ChipOpenExchangeRate::get_instance( 'test-key' );
+
+		set_transient( 'wc_chip_amount_converter_oer_USD', 'usd', 60 );
+		set_transient( 'wc_chip_amount_converter_oer_EUR', 'eur', 60 );
+		set_transient( 'wc_chip_amount_converter_oer_failure_EUR', 1, 60 );
+
+		$provider->delete_transient();
+
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_oer_USD' ) );
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_oer_EUR' ) );
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_oer_failure_EUR' ) );
+	}
+
+	/**
+	 * Test that an invalid fixed rate is not stored, and the previous rate is
+	 * kept instead.
+	 */
+	public function test_fixed_rate_rejects_invalid_values() {
+		global $_test_options;
+		$_test_options['wcc_fixed_rate'] = '4.5';
+
+		$settings = CurrencySettings::get_instance();
+
+		foreach ( array( 'abc', '-4', '4,5', '0' ) as $invalid ) {
+			$this->assertSame(
+				'4.5',
+				$settings->sanitize_fixed_rate( $invalid, array( 'id' => 'wcc_fixed_rate' ), $invalid ),
+				'An invalid rate should keep the previous value.'
+			);
+		}
+	}
+
+	/**
+	 * Test that a valid fixed rate is stored trimmed.
+	 */
+	public function test_fixed_rate_accepts_a_positive_number() {
+		global $_test_options;
+		$_test_options['wcc_fixed_rate'] = '4.5';
+
+		$this->assertSame(
+			'5.25',
+			CurrencySettings::get_instance()->sanitize_fixed_rate( ' 5.25 ', array( 'id' => 'wcc_fixed_rate' ), ' 5.25 ' )
+		);
+	}
+
+	/**
+	 * Test that an empty fixed rate is allowed (the field can be cleared).
+	 */
+	public function test_fixed_rate_allows_an_empty_value() {
+		$this->assertSame(
+			'',
+			CurrencySettings::get_instance()->sanitize_fixed_rate( '', array( 'id' => 'wcc_fixed_rate' ), '' )
+		);
+	}
+
+	/**
+	 * Test that the OER API key is rendered as a masked field.
+	 */
+	public function test_oer_key_field_is_masked() {
+		$fields = array();
+
+		foreach ( CurrencySettings::get_instance()->currency_settings_page( array() ) as $field ) {
+			if ( isset( $field['id'] ) ) {
+				$fields[ $field['id'] ] = $field;
+			}
+		}
+
+		$this->assertArrayHasKey( 'wcc_oer_key', $fields );
+		$this->assertSame( 'password', $fields['wcc_oer_key']['type'] );
 	}
 }
