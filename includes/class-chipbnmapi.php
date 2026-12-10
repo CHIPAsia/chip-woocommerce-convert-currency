@@ -94,7 +94,9 @@ class ChipBNMAPI {
 				|| ! isset( $display['currency_code'] )
 				|| ! isset( $display['rate']['selling_rate'] )
 				|| ! isset( $display['unit'] )
-				|| 0 === $display['unit']
+				|| ! is_numeric( $display['unit'] )
+				|| 0 >= (float) $display['unit']
+				|| ! is_numeric( $display['rate']['selling_rate'] )
 			) {
 				return false;
 			}

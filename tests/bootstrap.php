@@ -338,6 +338,37 @@ if ( file_exists( $autoloader ) ) {
 	require_once $autoloader;
 }
 
+if ( ! function_exists( 'absint' ) ) {
+	/**
+	 * Stub for absint().
+	 *
+	 * @param mixed $maybeint Value.
+	 * @return int
+	 */
+	function absint( $maybeint ) {
+		return abs( (int) $maybeint );
+	}
+}
+
+if ( ! function_exists( 'wc_get_order' ) ) {
+	/**
+	 * Stub for wc_get_order(). Returns the order registered by the test, or false
+	 * when the ids do not match.
+	 *
+	 * @param int $order_id Order id.
+	 * @return object|false
+	 */
+	function wc_get_order( $order_id ) {
+		$order = $GLOBALS['__wcc_test_order'] ?? null;
+
+		if ( $order && (int) $order->get_id() === (int) $order_id ) {
+			return $order;
+		}
+
+		return false;
+	}
+}
+
 /**
  * Load the main plugin file so classes are available for testing.
  */
