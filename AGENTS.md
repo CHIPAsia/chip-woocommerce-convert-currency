@@ -33,14 +33,25 @@ All providers cache rates using WordPress transients (`wc_chip_amount_converter_
 
 Conversion happens in `purchase_parameter()`:
 
-1. If the purchase currency is already `MYR`, return unchanged.
-2. Fetch the current conversion rate via `get_current_conversion()`.
-3. Multiply every product price and `total_override` by the rate, then apply:
+1. If `purchase.currency` is missing or already `MYR`, return unchanged.
+2. Fetch the current conversion rate via `get_current_conversion( $purchase_currency )`.
+3. Multiply every product price, `total_override` and `total` by the rate, then apply:
    - Percentage charge: `charge_percent` (e.g., 1.05 for 5%)
-   - Fixed charge: `charge_fixed_cent` (added in cents after conversion)
-4. Round the result and set currency to `MYR`.
+   - Fixed charge: `charge_fixed_cent` (added once, on the order-level total, and only when the amount is positive)
+4. Round the result to integer cents and set currency to `MYR`.
+5. Record the converted amount on the order (`_chip_convert_currency_amounts`) together with
+   the order total (in the order's own currency) it was created for.
 
 The plugin also declares supported currencies per provider via `apply_base_currency()` and forces the purchase currency to `MYR` via `apply_myr_currency()`.
+
+### Payment amount check
+
+A converted purchase carries MYR while the order carries the store currency, so the gateway's
+own comparison would hold every paid order. `payment_matches_order_amount()` (hooked to
+`chip_<gateway id>_payment_matches_order_amount`) accepts the purchase when its amount equals a
+recorded attempt **and** the order still totals what that attempt was created for. If the order was
+re-priced (the gateway's "edited total" case) the attempt no longer matches and the gateway's
+verdict stands, so the order is held for review instead of completing at the old amount.
 
 ### Admin Settings UI
 
@@ -60,7 +71,10 @@ The plugin declares compatibility with WooCommerce High-Performance Order Storag
 
 ### No Refund Support
 
-`can_refund_order()` always returns `false` because the converted amounts make automatic refunds unsafe. Refunds must be handled manually through the CHIP merchant dashboard.
+`can_refund_order()` returns `false` only for orders that went through conversion (order currency
+is not `MYR`), because the converted amounts make automatic refunds unsafe. Those refunds must be
+handled manually through the CHIP merchant dashboard; MYR orders keep the gateway's normal refund
+support.
 
 ## Common Commands
 
