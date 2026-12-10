@@ -221,6 +221,21 @@ if ( ! function_exists( 'get_woocommerce_currency' ) ) {
 	}
 }
 
+if ( ! function_exists( 'get_woocommerce_currencies' ) ) {
+	/**
+	 * Stub for get_woocommerce_currencies().
+	 *
+	 * @return array
+	 */
+	function get_woocommerce_currencies() {
+		return array(
+			'USD' => 'US dollar',
+			'EUR' => 'Euro',
+			'MYR' => 'Malaysian ringgit',
+		);
+	}
+}
+
 if ( ! function_exists( 'is_wp_error' ) ) {
 	/**
 	 * Stub for is_wp_error().
@@ -254,7 +269,7 @@ if ( ! function_exists( 'wp_remote_retrieve_body' ) ) {
 	 * @return string
 	 */
 	function wp_remote_retrieve_body( $response ) {
-		return '';
+		return isset( $GLOBALS['__wcc_test_response_body'] ) ? (string) $GLOBALS['__wcc_test_response_body'] : '';
 	}
 }
 
@@ -268,6 +283,19 @@ if ( ! function_exists( 'apply_filters' ) ) {
 	 */
 	function apply_filters( $tag, $value ) {
 		return $value;
+	}
+}
+
+if ( ! function_exists( '__' ) ) {
+	/**
+	 * Stub for __().
+	 *
+	 * @param string $text   Text to translate.
+	 * @param string $domain Text domain.
+	 * @return string
+	 */
+	function __( $text, $domain = 'default' ) {
+		return $text;
 	}
 }
 

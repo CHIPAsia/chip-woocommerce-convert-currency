@@ -79,6 +79,37 @@ class CurrencySettings {
 	 */
 	public function add_filters() {
 		add_filter( 'woocommerce_general_settings', array( $this, 'currency_settings_page' ) );
+		add_filter( 'woocommerce_admin_settings_sanitize_option_wcc_fixed_rate', array( $this, 'sanitize_fixed_rate' ), 10, 3 );
+	}
+
+	/**
+	 * Reject a fixed rate that is not a positive number.
+	 *
+	 * WooCommerce stores the general settings without validating them, so a typo
+	 * in the rate (a comma decimal, text, a negative number) used to be first
+	 * seen by a buyer at checkout, where the conversion fails. The previous rate
+	 * is kept instead, and the settings page shows the reason.
+	 *
+	 * @since 1.3.5
+	 * @param mixed $value     Sanitised value about to be stored.
+	 * @param array $option    Field definition.
+	 * @param mixed $raw_value Value as submitted.
+	 * @return mixed
+	 */
+	public function sanitize_fixed_rate( $value, $option, $raw_value ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter
+		$value = is_string( $value ) ? trim( $value ) : $value;
+
+		if ( '' === $value || null === $value || ! is_numeric( $value ) || 0 >= (float) $value ) {
+			if ( '' !== $value && null !== $value && class_exists( 'WC_Admin_Settings' ) ) {
+				WC_Admin_Settings::add_error(
+					esc_html__( 'The fixed exchange rate must be a positive number. The previous rate was kept.', 'chip-woo-convert-currency' )
+				);
+			}
+
+			return '' === $value || null === $value ? $value : get_option( 'wcc_fixed_rate' );
+		}
+
+		return $value;
 	}
 
 	/**
@@ -119,7 +150,7 @@ class CurrencySettings {
 				'css'      => 'min-width: 50px;',
 				'default'  => '',
 				'desc_tip' => true,
-				'type'     => 'text',
+				'type'     => 'password',
 			),
 			array(
 				'title'    => __( 'Fixed Exchange Rate', 'chip-woo-convert-currency' ),
