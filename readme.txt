@@ -3,7 +3,7 @@ Contributors: chipasia
 Tags: chip
 Requires at least: 6.3
 Tested up to: 7.2
-Stable tag: 1.3.4
+Stable tag: 1.3.5
 Requires PHP: 7.4
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -17,6 +17,13 @@ Convert unsupported currency to MYR for CHIP for WooCommerce.
 * N/A
 
 == Changelog ==
+
+= 1.3.5 2026-12-10 =
+* Fixed - An order re-priced after the payment page was opened no longer completes at the older, lower amount: a converted payment is only confirmed while the order still totals what the payment was created for, so a re-priced order stays on hold for review instead of completing.
+* Fixed - The purchase total is now converted with the same exchange rate as the order total, so a flow that charges that field is no longer billed the source-currency figure as ringgit.
+* Fixed - A subscription's payment-method change is no longer treated as a converted order, so it does not record an amount that can never be confirmed.
+* Changed - A zero-amount purchase (free trial, saved-card verification) records nothing to confirm, instead of an entry that can never match.
+* Fixed - The repository no longer ships a `vendor` symlink, so `composer install`, `phpunit` and `phpcs` work on a fresh checkout, and `.gitignore` now matches that path whether it is a directory or a link.
 
 = 1.3.4 2026-12-10 =
 * Fixed - Converted orders now complete instead of being left on hold when CHIP for WooCommerce 2.2.3 or later is installed: the converted amount and currency are recorded on the order and confirmed when the payment callback arrives.
