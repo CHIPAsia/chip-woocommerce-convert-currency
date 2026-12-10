@@ -3,7 +3,7 @@ Contributors: chipasia
 Tags: chip
 Requires at least: 6.3
 Tested up to: 7.2
-Stable tag: 1.3.5
+Stable tag: 1.3.6
 Requires PHP: 7.4
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -17,6 +17,11 @@ Convert unsupported currency to MYR for CHIP for WooCommerce.
 * N/A
 
 == Changelog ==
+
+= 1.3.6 2026-12-10 =
+* Fixed - Saving the settings now clears the cached exchange rate for every currency, not only the store currency, so a new rate is used immediately for shoppers paying in another currency.
+* Fixed - A failed rate lookup is remembered for a minute instead of being retried by every checkout, so a provider outage no longer adds a request timeout to each order. Checkout still refuses to convert rather than charging a wrong amount, and saving the settings clears the mark.
+* Fixed - The fixed rate is validated when it is saved: an empty, zero, negative or non-numeric value is reported in the settings screen and the previous rate is kept, instead of being stored and first seen by the buyer at checkout.
 
 = 1.3.5 2026-12-10 =
 * Fixed - An order re-priced after the payment page was opened no longer completes at the older, lower amount: a converted payment is only confirmed while the order still totals what the payment was created for, so a re-priced order stays on hold for review instead of completing.
