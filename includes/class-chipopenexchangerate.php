@@ -74,22 +74,50 @@ class ChipOpenExchangeRate {
 	 * @return string|false JSON-encoded rates or false on failure.
 	 */
 	public function get_rates( $woocommerce_currency ) {
-		$rates = get_transient( 'wc_chip_amount_converter_oer' );
+		$transient_key = $this->get_transient_key( $woocommerce_currency );
+		$rates         = get_transient( $transient_key );
 
 		if ( false === $rates ) {
-			$base        = $woocommerce_currency;
-			$query       = http_build_query( $this->get_query_params( $base ) );
-			$rates       = wp_remote_retrieve_body( wp_safe_remote_get( self::URL . "?{$query}" ) );
+			$query    = http_build_query( $this->get_query_params( $woocommerce_currency ) );
+			$response = wp_safe_remote_get( self::URL . "?{$query}" );
+
+			if ( is_wp_error( $response ) ) {
+				return false;
+			}
+
+			$rates       = wp_remote_retrieve_body( $response );
 			$check_rates = json_decode( $rates );
 
-			// Cache only on success.
-			if ( ! is_wp_error( $rates ) && empty( $check_rates->error ) && ! empty( $rates ) ) {
-				$transient_timeout = apply_filters( 'wc_chip_currency_provider_refresh_minutes', 30 );
-				set_transient( 'wc_chip_amount_converter_oer', $rates, MINUTE_IN_SECONDS * $transient_timeout );
+			// Cache only a payload that actually carries the MYR rate. The old
+			// check tested the response body for WP_Error (always false) and
+			// read $check_rates->error without checking the decoded value, so
+			// an error payload or an HTML error page could be cached for the
+			// whole TTL and break every checkout until it expired.
+			if ( ! is_object( $check_rates ) || empty( $check_rates->rates->MYR ) || ! is_numeric( $check_rates->rates->MYR ) ) {
+				return false;
 			}
+
+			$transient_timeout = apply_filters( 'wc_chip_currency_provider_refresh_minutes', 30 );
+			set_transient( $transient_key, $rates, MINUTE_IN_SECONDS * $transient_timeout );
 		}
 
 		return $rates;
+	}
+
+	/**
+	 * Build the transient key for a base currency.
+	 *
+	 * The cached payload only holds the MYR rate for one base currency, so it
+	 * must be keyed by that currency. A single shared key served the first
+	 * requested currency's rate to every later currency (store currency
+	 * change, currency switcher), converting amounts with the wrong rate.
+	 *
+	 * @since 1.3.4
+	 * @param string $currency Base currency.
+	 * @return string
+	 */
+	private function get_transient_key( $currency ) {
+		return 'wc_chip_amount_converter_oer_' . strtoupper( (string) $currency );
 	}
 
 	/**
@@ -110,10 +138,14 @@ class ChipOpenExchangeRate {
 	/**
 	 * Delete the cached transient.
 	 *
+	 * Clears the key for the active store currency plus the legacy shared key
+	 * kept around from versions before the cache was keyed by currency.
+	 *
 	 * @since 1.0.0
 	 * @return void
 	 */
 	public function delete_transient() {
 		delete_transient( 'wc_chip_amount_converter_oer' );
+		delete_transient( $this->get_transient_key( get_woocommerce_currency() ) );
 	}
 }
