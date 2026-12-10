@@ -78,7 +78,11 @@ If the plugin fails to retrieve the conversion rate from the API provider, the C
 
 ## No Refund Support
 
-**Important:** This plugin disables automatic refunds for all orders processed through CHIP gateways. Because the order total is converted from the original currency to MYR, refunding the original amount would result in an incorrect refund value. Refunds must be handled manually through your CHIP merchant dashboard.
+**Important:** This plugin disables automatic refunds for orders that went through currency
+conversion (orders whose currency is not MYR). Because the order total is converted from the
+original currency to MYR, refunding the original amount would result in an incorrect refund value.
+Those refunds must be handled manually through your CHIP merchant dashboard. MYR orders keep the CHIP
+gateway's normal refund support.
 
 ## Full Disclaimer
 

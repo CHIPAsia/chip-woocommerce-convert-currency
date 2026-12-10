@@ -23,24 +23,37 @@ The entry point is `chip-woo-convert-currency.php`, which instantiates the `Chip
 
 The provider is selected at runtime via `get_option('chip_wcc_options')`:
 
-- **`bnm`** (default): `ChipBNMAPI` in `includes/BankNegaraMalaysia.php`. Fetches from `https://api.bnm.gov.my/public/exchange-rate`. Requires a null `User-Agent` header and `Accept: application/vnd.BNM.API.v1+json`.
-- **`oer`**: `ChipOpenExchangeRate` in `includes/OpenExchangeRate.php`. Fetches from `https://openexchangerates.org/api/latest.json`. Requires `get_option('wcc_oer_key')`.
-- **`fixedrate`**: No provider instance; `get_current_conversion()` returns `get_option('wcc_fixed_rate')` directly.
+- **`bnm`** (default): `ChipBNMAPI` in `includes/class-chipbnmapi.php`. Fetches from `https://api.bnm.gov.my/public/exchange-rate`. Requires a null `User-Agent` header and `Accept: application/vnd.BNM.API.v1+json`.
+- **`oer`**: `ChipOpenExchangeRate` in `includes/class-chipopenexchangerate.php`. Fetches from `https://openexchangerates.org/api/latest.json`. Requires `get_option('wcc_oer_key')`.
+- **`fixedrate`**: No provider instance; `get_current_conversion()` reads `get_option('wcc_fixed_rate')` and rejects it unless it is numeric and positive. A fixed rate is a single number, so it only applies to the store currency.
 
-All providers cache rates using WordPress transients (`wc_chip_amount_converter_bnm` / `wc_chip_amount_converter_oer`) with a default TTL of 30 minutes. The TTL is filterable via `wc_chip_currency_provider_refresh_minutes`.
+All providers cache rates using WordPress transients keyed by the base currency
+(`wc_chip_amount_converter_bnm_<CUR>` / `wc_chip_amount_converter_oer_<CUR>`) with a default TTL of
+30 minutes. The TTL is filterable via `wc_chip_currency_provider_refresh_minutes`.
 
 ### Currency Conversion Flow
 
 Conversion happens in `purchase_parameter()`:
 
-1. If the purchase currency is already `MYR`, return unchanged.
-2. Fetch the current conversion rate via `get_current_conversion()`.
-3. Multiply every product price and `total_override` by the rate, then apply:
+1. If `purchase.currency` is missing or already `MYR`, return unchanged.
+2. Fetch the current conversion rate via `get_current_conversion( $purchase_currency )`.
+3. Multiply every product price, `total_override` and `total` by the rate, then apply:
    - Percentage charge: `charge_percent` (e.g., 1.05 for 5%)
-   - Fixed charge: `charge_fixed_cent` (added in cents after conversion)
-4. Round the result and set currency to `MYR`.
+   - Fixed charge: `charge_fixed_cent` (added once, on the order-level total, and only when the amount is positive)
+4. Round the result to integer cents and set currency to `MYR`.
+5. Record the converted amount on the order (`_chip_convert_currency_amounts`) together with
+   the order total (in the order's own currency) it was created for.
 
 The plugin also declares supported currencies per provider via `apply_base_currency()` and forces the purchase currency to `MYR` via `apply_myr_currency()`.
+
+### Payment amount check
+
+A converted purchase carries MYR while the order carries the store currency, so the gateway's
+own comparison would hold every paid order. `payment_matches_order_amount()` (hooked to
+`chip_<gateway id>_payment_matches_order_amount`) accepts the purchase when its amount equals a
+recorded attempt **and** the order still totals what that attempt was created for. Otherwise the
+gateway's verdict stands, so the order is held for review instead of completing at a different
+amount.
 
 ### Admin Settings UI
 
@@ -60,7 +73,10 @@ The plugin declares compatibility with WooCommerce High-Performance Order Storag
 
 ### No Refund Support
 
-`can_refund_order()` always returns `false` because the converted amounts make automatic refunds unsafe. Refunds must be handled manually through the CHIP merchant dashboard.
+`can_refund_order()` returns `false` only for orders that went through conversion (order currency
+is not `MYR`), because the converted amounts make automatic refunds unsafe. Those refunds must be
+handled manually through the CHIP merchant dashboard; MYR orders keep the gateway's normal refund
+support.
 
 ## Common Commands
 
@@ -94,10 +110,8 @@ git archive --format=zip --output=chip-woo-convert-currency.zip HEAD
 
 CI runs on pushes and PRs to `main`:
 
-- `.github/workflows/plugin-activation.yml` — Spins up WordPress + MariaDB, installs CHIP for WooCommerce via WP-CLI, and activates this plugin.
 - `.github/workflows/build-zip.yml` — Builds a zip artifact via `git archive`.
-- `.github/workflows/plugin-check.yml` — PHP 7.4–8.4 compatibility, PHPCS (WordPress Standards), PHPUnit tests, and WordPress Plugin Check.
-- `.github/workflows/pr-summary.yml` — Auto-generates PR descriptions using AI.
+- `.github/workflows/plugin-check.yml` — PHP 7.4–8.6 compatibility, PHPCS (WordPress Standards), PHPUnit tests, and WordPress Plugin Check.
 - `.github/workflows/release-zip.yml` — Auto-creates GitHub release + uploads zip when a `v*.*.*` tag is pushed.
 
 ## Releasing (done by hand — there is no release workflow)

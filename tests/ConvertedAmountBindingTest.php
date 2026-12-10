@@ -21,13 +21,23 @@ class WCC_Test_Order {
 	/** @var array Order meta. */
 	public $meta = array();
 
+	/** @var float Order total in the order currency. */
+	private $total;
+
+	/** @var string Order currency. */
+	private $currency;
+
 	/**
 	 * Constructor.
 	 *
-	 * @param int $id Order id.
+	 * @param int    $id       Order id.
+	 * @param float  $total    Order total in the order currency.
+	 * @param string $currency Order currency.
 	 */
-	public function __construct( $id ) {
-		$this->id = $id;
+	public function __construct( $id, $total = 100.0, $currency = 'USD' ) {
+		$this->id       = $id;
+		$this->total    = $total;
+		$this->currency = $currency;
 	}
 
 	/**
@@ -37,6 +47,24 @@ class WCC_Test_Order {
 	 */
 	public function get_id() {
 		return $this->id;
+	}
+
+	/**
+	 * Get the order total in the order currency.
+	 *
+	 * @return string
+	 */
+	public function get_total() {
+		return (string) $this->total;
+	}
+
+	/**
+	 * Get the order currency.
+	 *
+	 * @return string
+	 */
+	public function get_currency() {
+		return $this->currency;
 	}
 
 	/**
@@ -152,7 +180,56 @@ class ConvertedAmountBindingTest extends PHPUnit\Framework\TestCase {
 		$this->assertSame( 45000, $converted['purchase']['total_override'] );
 		$this->assertSame( 45000, $converted['purchase']['products'][0]['price'] );
 		$this->assertSame(
-			array( array( 'total' => 45000, 'currency' => 'MYR' ) ),
+			array(
+				array(
+					'total'           => 45000,
+					'currency'        => 'MYR',
+					'source_total'    => 10000,
+					'source_currency' => 'USD',
+				),
+			),
+			$order->get_meta( ChipWooConvertCurrency::CONVERTED_AMOUNTS_META )
+		);
+	}
+
+	/**
+	 * `purchase.total` is converted as well, so a gateway flow that sends it
+	 * cannot bill the source-currency number as ringgit. It mirrors the line
+	 * items, so it carries the rate and the percentage charge but not the
+	 * order-level fixed charge.
+	 */
+	public function test_purchase_total_is_converted() {
+		global $_test_options;
+
+		$_test_options['wcc_fixed_rate'] = '4.5';
+		$this->set_charges( 1.0, 100 );
+
+		$order                       = new WCC_Test_Order( 57 );
+		$GLOBALS['__wcc_test_order'] = $order;
+
+		$params = array(
+			'reference' => '57',
+			'purchase'  => array(
+				'currency'       => 'USD',
+				'products'       => array( array( 'price' => 10000 ) ),
+				'total'          => 10000,
+				'total_override' => 10000,
+			),
+		);
+
+		$converted = $this->converter()->purchase_parameter( $params, null );
+
+		$this->assertSame( 45000, $converted['purchase']['total'] );
+		$this->assertSame( 45100, $converted['purchase']['total_override'] );
+		$this->assertSame(
+			array(
+				array(
+					'total'           => 45100,
+					'currency'        => 'MYR',
+					'source_total'    => 10000,
+					'source_currency' => 'USD',
+				),
+			),
 			$order->get_meta( ChipWooConvertCurrency::CONVERTED_AMOUNTS_META )
 		);
 	}
@@ -164,7 +241,14 @@ class ConvertedAmountBindingTest extends PHPUnit\Framework\TestCase {
 		$order                        = new WCC_Test_Order( 55 );
 		$order->update_meta_data(
 			ChipWooConvertCurrency::CONVERTED_AMOUNTS_META,
-			array( array( 'total' => 45000, 'currency' => 'MYR' ) )
+			array(
+				array(
+					'total'           => 45000,
+					'currency'        => 'MYR',
+					'source_total'    => 10000,
+					'source_currency' => 'USD',
+				),
+			)
 		);
 
 		$verdict = 'gateway-would-hold';
@@ -179,13 +263,72 @@ class ConvertedAmountBindingTest extends PHPUnit\Framework\TestCase {
 	}
 
 	/**
+	 * An attempt recorded for a different order total is not accepted; the
+	 * gateway's verdict applies.
+	 */
+	public function test_attempt_at_an_older_order_total_keeps_the_gateway_verdict() {
+		$order                        = new WCC_Test_Order( 55, 120.0, 'USD' );
+		$order->update_meta_data(
+			ChipWooConvertCurrency::CONVERTED_AMOUNTS_META,
+			array(
+				array(
+					'total'           => 45000,
+					'currency'        => 'MYR',
+					'source_total'    => 10000,
+					'source_currency' => 'USD',
+				),
+			)
+		);
+
+		$verdict = 'gateway-would-hold';
+
+		$this->assertSame(
+			$verdict,
+			$this->converter()->payment_matches_order_amount(
+				$verdict,
+				array( 'purchase' => array( 'total_override' => 45000, 'currency' => 'MYR' ) ),
+				$order
+			)
+		);
+	}
+
+	/**
+	 * An attempt recorded before the order-total binding existed is not trusted.
+	 */
+	public function test_attempt_without_order_total_binding_keeps_the_gateway_verdict() {
+		$order                        = new WCC_Test_Order( 55 );
+		$order->update_meta_data(
+			ChipWooConvertCurrency::CONVERTED_AMOUNTS_META,
+			array( array( 'total' => 45000, 'currency' => 'MYR' ) )
+		);
+
+		$verdict = 'gateway-would-hold';
+
+		$this->assertSame(
+			$verdict,
+			$this->converter()->payment_matches_order_amount(
+				$verdict,
+				array( 'purchase' => array( 'total_override' => 45000, 'currency' => 'MYR' ) ),
+				$order
+			)
+		);
+	}
+
+	/**
 	 * A purchase that does not match anything recorded keeps the gateway's verdict.
 	 */
 	public function test_unrecorded_amount_keeps_the_gateway_verdict() {
 		$order                        = new WCC_Test_Order( 55 );
 		$order->update_meta_data(
 			ChipWooConvertCurrency::CONVERTED_AMOUNTS_META,
-			array( array( 'total' => 45000, 'currency' => 'MYR' ) )
+			array(
+				array(
+					'total'           => 45000,
+					'currency'        => 'MYR',
+					'source_total'    => 10000,
+					'source_currency' => 'USD',
+				),
+			)
 		);
 
 		$verdict = 'gateway-would-hold';
@@ -207,6 +350,137 @@ class ConvertedAmountBindingTest extends PHPUnit\Framework\TestCase {
 				$order
 			)
 		);
+	}
+
+	/**
+	 * A retry after the order total changed only matches the attempt recorded for
+	 * the current total.
+	 */
+	public function test_retry_matches_only_the_attempt_at_the_current_total() {
+		$order                        = new WCC_Test_Order( 55, 120.0, 'USD' );
+		$order->update_meta_data(
+			ChipWooConvertCurrency::CONVERTED_AMOUNTS_META,
+			array(
+				array(
+					'total'           => 45000,
+					'currency'        => 'MYR',
+					'source_total'    => 10000,
+					'source_currency' => 'USD',
+				),
+				array(
+					'total'           => 54000,
+					'currency'        => 'MYR',
+					'source_total'    => 12000,
+					'source_currency' => 'USD',
+				),
+			)
+		);
+
+		$verdict = 'gateway-would-hold';
+
+		$this->assertSame(
+			$verdict,
+			$this->converter()->payment_matches_order_amount(
+				$verdict,
+				array( 'purchase' => array( 'total_override' => 45000, 'currency' => 'MYR' ) ),
+				$order
+			)
+		);
+
+		$this->assertTrue(
+			$this->converter()->payment_matches_order_amount(
+				$verdict,
+				array( 'purchase' => array( 'total_override' => 54000, 'currency' => 'MYR' ) ),
+				$order
+			)
+		);
+	}
+
+	/**
+	 * An attempt recorded under another order currency is not accepted.
+	 */
+	public function test_attempt_with_another_order_currency_keeps_the_gateway_verdict() {
+		$order                        = new WCC_Test_Order( 55, 100.0, 'SGD' );
+		$order->update_meta_data(
+			ChipWooConvertCurrency::CONVERTED_AMOUNTS_META,
+			array(
+				array(
+					'total'           => 45000,
+					'currency'        => 'MYR',
+					'source_total'    => 10000,
+					'source_currency' => 'USD',
+				),
+			)
+		);
+
+		$verdict = 'gateway-would-hold';
+
+		$this->assertSame(
+			$verdict,
+			$this->converter()->payment_matches_order_amount(
+				$verdict,
+				array( 'purchase' => array( 'total_override' => 45000, 'currency' => 'MYR' ) ),
+				$order
+			)
+		);
+	}
+
+	/**
+	 * A purchase that carries both amount fields matches on either of them.
+	 */
+	public function test_purchase_with_both_amount_fields_matches() {
+		$order                        = new WCC_Test_Order( 55 );
+		$order->update_meta_data(
+			ChipWooConvertCurrency::CONVERTED_AMOUNTS_META,
+			array(
+				array(
+					'total'           => 45000,
+					'currency'        => 'MYR',
+					'source_total'    => 10000,
+					'source_currency' => 'USD',
+				),
+			)
+		);
+
+		$this->assertTrue(
+			$this->converter()->payment_matches_order_amount(
+				'gateway-would-hold',
+				array(
+					'purchase' => array(
+						'total_override' => 45000,
+						'total'          => 40000,
+						'currency'       => 'MYR',
+					),
+				),
+				$order
+			)
+		);
+	}
+
+	/**
+	 * A purchase with no chargeable amount is not recorded.
+	 */
+	public function test_zero_amount_is_not_recorded() {
+		global $_test_options;
+
+		$_test_options['wcc_fixed_rate'] = '4.5';
+		$this->set_charges( 1.0, 500 );
+
+		$order                       = new WCC_Test_Order( 58, 0.0, 'USD' );
+		$GLOBALS['__wcc_test_order'] = $order;
+
+		$params = array(
+			'reference' => '58',
+			'purchase'  => array(
+				'currency'       => 'USD',
+				'products'       => array( array( 'price' => 0 ) ),
+				'total_override' => 0,
+			),
+		);
+
+		$this->converter()->purchase_parameter( $params, null );
+
+		$this->assertSame( '', $order->get_meta( ChipWooConvertCurrency::CONVERTED_AMOUNTS_META ) );
 	}
 
 	/**

@@ -338,6 +338,16 @@ class ChipWooConvertCurrency {
 			if ( isset( $params['purchase']['total_override'] ) && is_numeric( $params['purchase']['total_override'] ) ) {
 				$params['purchase']['total_override'] = $this->convert_amount( $params['purchase']['total_override'], $conversion_rate, true );
 			}
+
+			// `total` is the sum of the line items when the gateway sends it, so it
+			// gets the rate and the percentage charge but not the order-level fixed
+			// charge, which is applied once on `total_override`. It still has to be
+			// converted: the purchase currency is forced to MYR below, and an amount
+			// left in the source currency would be charged as the same number of
+			// ringgit.
+			if ( isset( $params['purchase']['total'] ) && is_numeric( $params['purchase']['total'] ) ) {
+				$params['purchase']['total'] = $this->convert_amount( $params['purchase']['total'], $conversion_rate );
+			}
 		} catch ( Exception $exception ) {
 			// Checkout shows the message as a notice, but a subscription renewal is
 			// charged inside Action Scheduler, where nothing displays it and the
@@ -375,7 +385,9 @@ class ChipWooConvertCurrency {
 	 * figures are recorded here and checked when the callback arrives.
 	 *
 	 * Every attempt is kept, because a customer who retries leaves an earlier
-	 * purchase behind that can still be paid later.
+	 * purchase behind that can still be paid later. Each attempt also records the
+	 * order total it was created for, so an attempt stops matching once the order
+	 * has been re-priced.
 	 *
 	 * @since 1.3.4
 	 * @param array $params Purchase parameters after conversion.
@@ -398,6 +410,12 @@ class ChipWooConvertCurrency {
 			return;
 		}
 
+		// A subscription payment-method change uses the subscription id as the
+		// reference, and no payment is confirmed against its recorded amounts.
+		if ( class_exists( 'WC_Subscription' ) && $order instanceof WC_Subscription ) {
+			return;
+		}
+
 		$total = null;
 
 		foreach ( array( 'total_override', 'total' ) as $field ) {
@@ -407,7 +425,8 @@ class ChipWooConvertCurrency {
 			}
 		}
 
-		if ( null === $total ) {
+		if ( null === $total || 0 === $total ) {
+			// No amount is charged, so there is nothing to confirm later.
 			return;
 		}
 
@@ -415,8 +434,13 @@ class ChipWooConvertCurrency {
 		$attempts = is_array( $attempts ) ? $attempts : array();
 
 		$attempts[] = array(
-			'total'    => $total,
-			'currency' => (string) $params['purchase']['currency'],
+			'total'           => $total,
+			'currency'        => strtoupper( (string) $params['purchase']['currency'] ),
+			// The order total this attempt was created for, in the order's own
+			// currency. The match below only accepts an attempt while the order
+			// still totals this amount.
+			'source_total'    => $this->get_order_total_in_cents( $order ),
+			'source_currency' => $this->get_order_currency( $order ),
 		);
 
 		$order->update_meta_data( self::CONVERTED_AMOUNTS_META, array_slice( $attempts, -self::CONVERTED_AMOUNTS_LIMIT ) );
@@ -429,7 +453,8 @@ class ChipWooConvertCurrency {
 	 * Hooked to `chip_<gateway id>_payment_matches_order_amount`. Without this, the
 	 * gateway's own comparison fails for every converted order and the order stays
 	 * on hold. The gateway's verdict is kept when this plugin never converted the
-	 * order, or when the purchase does not match anything recorded.
+	 * order, when the purchase does not match anything recorded, or when the order
+	 * total changed after the recorded attempt was created.
 	 *
 	 * @since 1.3.4
 	 * @param true|WP_Error      $check   Result of the gateway's comparison.
@@ -462,8 +487,24 @@ class ChipWooConvertCurrency {
 			}
 		}
 
+		$current_total    = $this->get_order_total_in_cents( $order );
+		$current_currency = $this->get_order_currency( $order );
+
 		foreach ( $attempts as $attempt ) {
 			if ( ! is_array( $attempt ) || ! isset( $attempt['total'], $attempt['currency'] ) ) {
+				continue;
+			}
+
+			// An attempt is only accepted while the order still totals what it was
+			// created for. An attempt recorded before this binding existed, or taken
+			// at a different total or currency, is ignored and the gateway's own
+			// verdict applies.
+			if (
+				! isset( $attempt['source_total'], $attempt['source_currency'] )
+				|| null === $current_total
+				|| (int) $attempt['source_total'] !== $current_total
+				|| strtoupper( (string) $attempt['source_currency'] ) !== $current_currency
+			) {
 				continue;
 			}
 
@@ -473,6 +514,36 @@ class ChipWooConvertCurrency {
 		}
 
 		return $check;
+	}
+
+	/**
+	 * Order total in integer cents, in the order's own currency.
+	 *
+	 * @since 1.3.5
+	 * @param object $order Order object.
+	 * @return int|null Null when the order cannot report a total.
+	 */
+	private function get_order_total_in_cents( $order ) {
+		if ( ! is_object( $order ) || ! method_exists( $order, 'get_total' ) ) {
+			return null;
+		}
+
+		return (int) round( (float) $order->get_total() * 100 );
+	}
+
+	/**
+	 * Order currency, upper-case.
+	 *
+	 * @since 1.3.5
+	 * @param object $order Order object.
+	 * @return string
+	 */
+	private function get_order_currency( $order ) {
+		if ( ! is_object( $order ) || ! method_exists( $order, 'get_currency' ) ) {
+			return '';
+		}
+
+		return strtoupper( (string) $order->get_currency() );
 	}
 
 	/**
