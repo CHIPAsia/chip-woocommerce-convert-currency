@@ -23,11 +23,13 @@ The entry point is `chip-woo-convert-currency.php`, which instantiates the `Chip
 
 The provider is selected at runtime via `get_option('chip_wcc_options')`:
 
-- **`bnm`** (default): `ChipBNMAPI` in `includes/BankNegaraMalaysia.php`. Fetches from `https://api.bnm.gov.my/public/exchange-rate`. Requires a null `User-Agent` header and `Accept: application/vnd.BNM.API.v1+json`.
-- **`oer`**: `ChipOpenExchangeRate` in `includes/OpenExchangeRate.php`. Fetches from `https://openexchangerates.org/api/latest.json`. Requires `get_option('wcc_oer_key')`.
-- **`fixedrate`**: No provider instance; `get_current_conversion()` returns `get_option('wcc_fixed_rate')` directly.
+- **`bnm`** (default): `ChipBNMAPI` in `includes/class-chipbnmapi.php`. Fetches from `https://api.bnm.gov.my/public/exchange-rate`. Requires a null `User-Agent` header and `Accept: application/vnd.BNM.API.v1+json`.
+- **`oer`**: `ChipOpenExchangeRate` in `includes/class-chipopenexchangerate.php`. Fetches from `https://openexchangerates.org/api/latest.json`. Requires `get_option('wcc_oer_key')`.
+- **`fixedrate`**: No provider instance; `get_current_conversion()` reads `get_option('wcc_fixed_rate')` and rejects it unless it is numeric and positive. A fixed rate is a single number, so it only applies to the store currency.
 
-All providers cache rates using WordPress transients (`wc_chip_amount_converter_bnm` / `wc_chip_amount_converter_oer`) with a default TTL of 30 minutes. The TTL is filterable via `wc_chip_currency_provider_refresh_minutes`.
+All providers cache rates using WordPress transients keyed by the base currency
+(`wc_chip_amount_converter_bnm_<CUR>` / `wc_chip_amount_converter_oer_<CUR>`) with a default TTL of
+30 minutes. The TTL is filterable via `wc_chip_currency_provider_refresh_minutes`.
 
 ### Currency Conversion Flow
 
@@ -49,9 +51,9 @@ The plugin also declares supported currencies per provider via `apply_base_curre
 A converted purchase carries MYR while the order carries the store currency, so the gateway's
 own comparison would hold every paid order. `payment_matches_order_amount()` (hooked to
 `chip_<gateway id>_payment_matches_order_amount`) accepts the purchase when its amount equals a
-recorded attempt **and** the order still totals what that attempt was created for. If the order was
-re-priced (the gateway's "edited total" case) the attempt no longer matches and the gateway's
-verdict stands, so the order is held for review instead of completing at the old amount.
+recorded attempt **and** the order still totals what that attempt was created for. Otherwise the
+gateway's verdict stands, so the order is held for review instead of completing at a different
+amount.
 
 ### Admin Settings UI
 
@@ -108,10 +110,8 @@ git archive --format=zip --output=chip-woo-convert-currency.zip HEAD
 
 CI runs on pushes and PRs to `main`:
 
-- `.github/workflows/plugin-activation.yml` — Spins up WordPress + MariaDB, installs CHIP for WooCommerce via WP-CLI, and activates this plugin.
 - `.github/workflows/build-zip.yml` — Builds a zip artifact via `git archive`.
-- `.github/workflows/plugin-check.yml` — PHP 7.4–8.4 compatibility, PHPCS (WordPress Standards), PHPUnit tests, and WordPress Plugin Check.
-- `.github/workflows/pr-summary.yml` — Auto-generates PR descriptions using AI.
+- `.github/workflows/plugin-check.yml` — PHP 7.4–8.6 compatibility, PHPCS (WordPress Standards), PHPUnit tests, and WordPress Plugin Check.
 - `.github/workflows/release-zip.yml` — Auto-creates GitHub release + uploads zip when a `v*.*.*` tag is pushed.
 
 ## Releasing (done by hand — there is no release workflow)

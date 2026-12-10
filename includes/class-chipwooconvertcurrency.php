@@ -339,12 +339,14 @@ class ChipWooConvertCurrency {
 				$params['purchase']['total_override'] = $this->convert_amount( $params['purchase']['total_override'], $conversion_rate, true );
 			}
 
-			// `total` is the amount the gateway falls back to when `total_override`
-			// is absent (or is the field it charges), so leaving it in the store
-			// currency while the currency is forced to MYR would charge the
-			// source-currency number as ringgit - USD 100.00 paid as RM 100.00.
+			// `total` is the sum of the line items when the gateway sends it, so it
+			// gets the rate and the percentage charge but not the order-level fixed
+			// charge, which is applied once on `total_override`. It still has to be
+			// converted: the purchase currency is forced to MYR below, and an amount
+			// left in the source currency would be charged as the same number of
+			// ringgit.
 			if ( isset( $params['purchase']['total'] ) && is_numeric( $params['purchase']['total'] ) ) {
-				$params['purchase']['total'] = $this->convert_amount( $params['purchase']['total'], $conversion_rate, true );
+				$params['purchase']['total'] = $this->convert_amount( $params['purchase']['total'], $conversion_rate );
 			}
 		} catch ( Exception $exception ) {
 			// Checkout shows the message as a notice, but a subscription renewal is
@@ -408,6 +410,12 @@ class ChipWooConvertCurrency {
 			return;
 		}
 
+		// A subscription payment-method change uses the subscription id as the
+		// reference, and no payment is confirmed against its recorded amounts.
+		if ( class_exists( 'WC_Subscription' ) && $order instanceof WC_Subscription ) {
+			return;
+		}
+
 		$total = null;
 
 		foreach ( array( 'total_override', 'total' ) as $field ) {
@@ -417,7 +425,8 @@ class ChipWooConvertCurrency {
 			}
 		}
 
-		if ( null === $total ) {
+		if ( null === $total || 0 === $total ) {
+			// No amount is charged, so there is nothing to confirm later.
 			return;
 		}
 
@@ -429,8 +438,7 @@ class ChipWooConvertCurrency {
 			'currency'        => strtoupper( (string) $params['purchase']['currency'] ),
 			// The order total this attempt was created for, in the order's own
 			// currency. The match below only accepts an attempt while the order
-			// still totals this amount, so re-pricing the order invalidates the
-			// purchase instead of letting an old, cheaper one complete it.
+			// still totals this amount.
 			'source_total'    => $this->get_order_total_in_cents( $order ),
 			'source_currency' => $this->get_order_currency( $order ),
 		);
@@ -487,12 +495,10 @@ class ChipWooConvertCurrency {
 				continue;
 			}
 
-			// An attempt is only good for the order total it was created for.
-			// Without this, a customer pays an earlier, cheaper purchase after
-			// the order was re-priced and the order completes at the old total,
-			// which is exactly the "edited total" case the gateway wants to
-			// hold. An attempt recorded before this binding existed, or taken at
-			// a different total, is ignored and the gateway's verdict stands.
+			// An attempt is only accepted while the order still totals what it was
+			// created for. An attempt recorded before this binding existed, or taken
+			// at a different total or currency, is ignored and the gateway's own
+			// verdict applies.
 			if (
 				! isset( $attempt['source_total'], $attempt['source_currency'] )
 				|| null === $current_total
