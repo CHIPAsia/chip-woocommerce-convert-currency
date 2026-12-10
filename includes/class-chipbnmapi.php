@@ -61,10 +61,11 @@ class ChipBNMAPI {
 			'User-Agent' => null,
 		);
 
-		$json_rates = get_transient( 'wc_chip_amount_converter_bnm' );
+		$transient_key = $this->get_transient_key( $woocommerce_currency );
+		$json_rates    = get_transient( $transient_key );
 
 		if ( false === $json_rates ) {
-			$base  = $woocommerce_currency;
+			$base  = strtoupper( (string) $woocommerce_currency );
 			$query = http_build_query( $this->get_query_params() );
 			$rates = wp_remote_retrieve_body(
 				wp_safe_remote_get(
@@ -93,7 +94,9 @@ class ChipBNMAPI {
 				|| ! isset( $display['currency_code'] )
 				|| ! isset( $display['rate']['selling_rate'] )
 				|| ! isset( $display['unit'] )
-				|| 0 === $display['unit']
+				|| ! is_numeric( $display['unit'] )
+				|| 0 >= (float) $display['unit']
+				|| ! is_numeric( $display['rate']['selling_rate'] )
 			) {
 				return false;
 			}
@@ -108,13 +111,27 @@ class ChipBNMAPI {
 			$json_rates = wp_json_encode( $check_rates );
 
 			// Cache only on success.
-			if ( ! is_wp_error( $rates ) && ! empty( $rates ) ) {
-				$transient_timeout = apply_filters( 'wc_chip_currency_provider_refresh_minutes', 30 );
-				set_transient( 'wc_chip_amount_converter_bnm', $json_rates, MINUTE_IN_SECONDS * $transient_timeout );
-			}
+			$transient_timeout = apply_filters( 'wc_chip_currency_provider_refresh_minutes', 30 );
+			set_transient( $transient_key, $json_rates, MINUTE_IN_SECONDS * $transient_timeout );
 		}
 
 		return $json_rates;
+	}
+
+	/**
+	 * Build the transient key for a base currency.
+	 *
+	 * The cached payload only holds the MYR rate for one base currency, so it
+	 * must be keyed by that currency. A single shared key served the first
+	 * requested currency's rate to every later currency (store currency
+	 * change, currency switcher), converting amounts with the wrong rate.
+	 *
+	 * @since 1.3.4
+	 * @param string $currency Base currency.
+	 * @return string
+	 */
+	private function get_transient_key( $currency ) {
+		return 'wc_chip_amount_converter_bnm_' . strtoupper( (string) $currency );
 	}
 
 	/**
@@ -132,10 +149,14 @@ class ChipBNMAPI {
 	/**
 	 * Delete the cached transient.
 	 *
+	 * Clears the key for the active store currency plus the legacy shared key
+	 * kept around from versions before the cache was keyed by currency.
+	 *
 	 * @since 1.0.0
 	 * @return void
 	 */
 	public function delete_transient() {
 		delete_transient( 'wc_chip_amount_converter_bnm' );
+		delete_transient( $this->get_transient_key( get_woocommerce_currency() ) );
 	}
 }

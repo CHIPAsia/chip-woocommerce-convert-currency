@@ -18,6 +18,31 @@
 class ChipWooConvertCurrency {
 
 	/**
+	 * Order meta holding the amounts this plugin sent to the gateway, one entry
+	 * per purchase attempt.
+	 *
+	 * CHIP for WooCommerce compares a paid purchase with the order before it
+	 * completes it, and a converted purchase carries a different amount and
+	 * currency than the order, so the record below is what lets it confirm the
+	 * figures instead of leaving a paid order on hold.
+	 *
+	 * @since 1.3.4
+	 * @var   string
+	 */
+	const CONVERTED_AMOUNTS_META = '_chip_convert_currency_amounts';
+
+	/**
+	 * How many purchase attempts to keep per order.
+	 *
+	 * A customer can retry payment; a delayed callback for an earlier attempt
+	 * still has to match, so the entries are appended rather than replaced.
+	 *
+	 * @since 1.3.4
+	 * @var   int
+	 */
+	const CONVERTED_AMOUNTS_LIMIT = 10;
+
+	/**
 	 * Singleton instance.
 	 *
 	 * @since 1.0.0
@@ -168,6 +193,7 @@ class ChipWooConvertCurrency {
 			add_filter( "chip_{$chip_id}_supported_currencies", array( $this, 'apply_base_currency' ) );
 			add_filter( "chip_{$chip_id}_purchase_currency", array( $this, 'apply_myr_currency' ) );
 			add_filter( "chip_{$chip_id}_can_refund_order", array( $this, 'can_refund_order' ), 10, 3 );
+			add_filter( "chip_{$chip_id}_payment_matches_order_amount", array( $this, 'payment_matches_order_amount' ), 10, 4 );
 		}
 
 		// WooCommerce Blocks: inject supported currencies so canMakePayment doesn't hide the gateway.
@@ -246,7 +272,9 @@ class ChipWooConvertCurrency {
 		$percentage = get_option( 'wcc_percentage_rate' );
 
 		if ( $percentage ) {
-			$this->charge_percent = ( (float) $percentage / 100.0 ) + 1.0;
+			// A negative percentage would shrink the charged amount, so it is
+			// clamped instead of trusting whatever the settings form stored.
+			$this->charge_percent = ( max( 0.0, (float) $percentage ) / 100.0 ) + 1.0;
 		} else {
 			$this->charge_percent = 1;
 		}
@@ -262,7 +290,7 @@ class ChipWooConvertCurrency {
 		$fixed = get_option( 'wcc_fixed_charge' );
 
 		if ( $fixed ) {
-			$this->charge_fixed_cent = (int) $fixed;
+			$this->charge_fixed_cent = max( 0, (int) $fixed );
 		} else {
 			$this->charge_fixed_cent = 0;
 		}
@@ -278,22 +306,198 @@ class ChipWooConvertCurrency {
 	 * @throws Exception If conversion rate cannot be retrieved.
 	 */
 	public function purchase_parameter( $params, $gateway ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter
+		if ( ! isset( $params['purchase']['currency'] ) ) {
+			return $params;
+		}
+
+		// Normalised once: the currency arrives from the gateway (which reads it
+		// off the order) and every comparison below is upper-case.
+		$params['purchase']['currency'] = strtoupper( (string) $params['purchase']['currency'] );
+
 		if ( 'MYR' === $params['purchase']['currency'] ) {
 			return $params;
 		}
 
-		$conversion_rate = $this->get_current_conversion();
+		try {
+			// Convert with the currency actually being charged. The store currency
+			// is not necessarily the currency of the amount (order-pay, currency
+			// switchers, manually created orders), and using the wrong base rate
+			// silently under- or over-charges the buyer.
+			$conversion_rate = $this->get_current_conversion( $params['purchase']['currency'] );
 
-		$product_count = count( $params['purchase']['products'] );
-		for ( $i = 0; $i < $product_count; $i++ ) {
-			$params['purchase']['products'][ $i ]['price'] = round( $params['purchase']['products'][ $i ]['price'] * $conversion_rate * $this->charge_percent + $this->charge_fixed_cent );
+			if ( isset( $params['purchase']['products'] ) && is_array( $params['purchase']['products'] ) ) {
+				foreach ( $params['purchase']['products'] as $index => $product ) {
+					if ( ! isset( $product['price'] ) || ! is_numeric( $product['price'] ) ) {
+						continue;
+					}
+
+					$params['purchase']['products'][ $index ]['price'] = $this->convert_amount( $product['price'], $conversion_rate );
+				}
+			}
+
+			if ( isset( $params['purchase']['total_override'] ) && is_numeric( $params['purchase']['total_override'] ) ) {
+				$params['purchase']['total_override'] = $this->convert_amount( $params['purchase']['total_override'], $conversion_rate, true );
+			}
+		} catch ( Exception $exception ) {
+			// Checkout shows the message as a notice, but a subscription renewal is
+			// charged inside Action Scheduler, where nothing displays it and the
+			// order simply stops. Log the reason before the throw so a misconfigured
+			// store can see why its payments stopped.
+			if ( function_exists( 'wc_get_logger' ) ) {
+				wc_get_logger()->error(
+					sprintf(
+						'Currency conversion failed for order %s: %s',
+						isset( $params['reference'] ) && is_scalar( $params['reference'] ) ? (string) $params['reference'] : '(unknown)',
+						$exception->getMessage()
+					),
+					array( 'source' => 'chip-woo-convert-currency' )
+				);
+			}
+
+			throw $exception;
 		}
-
-		$params['purchase']['total_override'] = round( $params['purchase']['total_override'] * $conversion_rate * $this->charge_percent + $this->charge_fixed_cent );
 
 		$params['purchase']['currency'] = 'MYR';
 
+		// Remember what was sent, so the gateway's amount check can confirm this
+		// purchase later instead of holding a paid order.
+		$this->record_converted_amount( $params );
+
 		return $params;
+	}
+
+	/**
+	 * Record the amount and currency this plugin sent to the gateway for an order.
+	 *
+	 * The gateway compares a paid purchase with the order before completing it, and
+	 * a converted purchase never matches: the amount is in MYR and the order is in
+	 * the store currency. The purchase is created after this filter runs, so the
+	 * figures are recorded here and checked when the callback arrives.
+	 *
+	 * Every attempt is kept, because a customer who retries leaves an earlier
+	 * purchase behind that can still be paid later.
+	 *
+	 * @since 1.3.4
+	 * @param array $params Purchase parameters after conversion.
+	 * @return void
+	 */
+	private function record_converted_amount( $params ) {
+		if ( ! isset( $params['reference'] ) || ! is_scalar( $params['reference'] ) ) {
+			return;
+		}
+
+		$order_id = absint( $params['reference'] );
+
+		if ( $order_id <= 0 || ! function_exists( 'wc_get_order' ) ) {
+			return;
+		}
+
+		$order = wc_get_order( $order_id );
+
+		if ( ! $order ) {
+			return;
+		}
+
+		$total = null;
+
+		foreach ( array( 'total_override', 'total' ) as $field ) {
+			if ( isset( $params['purchase'][ $field ] ) && is_numeric( $params['purchase'][ $field ] ) ) {
+				$total = (int) $params['purchase'][ $field ];
+				break;
+			}
+		}
+
+		if ( null === $total ) {
+			return;
+		}
+
+		$attempts = $order->get_meta( self::CONVERTED_AMOUNTS_META );
+		$attempts = is_array( $attempts ) ? $attempts : array();
+
+		$attempts[] = array(
+			'total'    => $total,
+			'currency' => (string) $params['purchase']['currency'],
+		);
+
+		$order->update_meta_data( self::CONVERTED_AMOUNTS_META, array_slice( $attempts, -self::CONVERTED_AMOUNTS_LIMIT ) );
+		$order->save();
+	}
+
+	/**
+	 * Confirm a paid purchase against the figures this plugin sent for that order.
+	 *
+	 * Hooked to `chip_<gateway id>_payment_matches_order_amount`. Without this, the
+	 * gateway's own comparison fails for every converted order and the order stays
+	 * on hold. The gateway's verdict is kept when this plugin never converted the
+	 * order, or when the purchase does not match anything recorded.
+	 *
+	 * @since 1.3.4
+	 * @param true|WP_Error      $check   Result of the gateway's comparison.
+	 * @param array              $payment Decoded purchase payload.
+	 * @param WC_Order           $order   Order the purchase is completing.
+	 * @param WC_Payment_Gateway $gateway Gateway instance.
+	 * @return true|WP_Error
+	 */
+	public function payment_matches_order_amount( $check, $payment, $order, $gateway = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- $gateway kept for filter signature compatibility.
+		if ( ! is_object( $order ) || ! method_exists( $order, 'get_meta' ) ) {
+			return $check;
+		}
+
+		$attempts = $order->get_meta( self::CONVERTED_AMOUNTS_META );
+
+		if ( ! is_array( $attempts ) || empty( $attempts ) ) {
+			// This plugin did not convert this order: the gateway's verdict stands.
+			return $check;
+		}
+
+		$currency = isset( $payment['purchase']['currency'] ) && is_scalar( $payment['purchase']['currency'] )
+			? strtoupper( (string) $payment['purchase']['currency'] )
+			: '';
+
+		$totals = array();
+
+		foreach ( array( 'total_override', 'total' ) as $field ) {
+			if ( isset( $payment['purchase'][ $field ] ) && is_numeric( $payment['purchase'][ $field ] ) ) {
+				$totals[] = (int) $payment['purchase'][ $field ];
+			}
+		}
+
+		foreach ( $attempts as $attempt ) {
+			if ( ! is_array( $attempt ) || ! isset( $attempt['total'], $attempt['currency'] ) ) {
+				continue;
+			}
+
+			if ( strtoupper( (string) $attempt['currency'] ) === $currency && in_array( (int) $attempt['total'], $totals, true ) ) {
+				return true;
+			}
+		}
+
+		return $check;
+	}
+
+	/**
+	 * Convert a single amount to MYR.
+	 *
+	 * Amounts are returned as integer cents, which is the unit the CHIP API
+	 * expects. The fixed charge is an order level fee: applying it to every
+	 * line item (and therefore once per unit) inflated the item breakdown, and
+	 * it turned a legitimate zero amount (free trial, tokenization only
+	 * purchase) into a chargeable one.
+	 *
+	 * @since 1.3.4
+	 * @param int|float|string $amount                Amount in the source currency (cents).
+	 * @param float            $conversion_rate       Conversion rate to MYR.
+	 * @param bool             $include_fixed_charge  Whether to add the fixed charge.
+	 * @return int
+	 */
+	private function convert_amount( $amount, $conversion_rate, $include_fixed_charge = false ) {
+		$converted = (float) $amount * (float) $conversion_rate * $this->charge_percent;
+
+		if ( $include_fixed_charge && 0 < (float) $amount ) {
+			$converted += $this->charge_fixed_cent;
+		}
+
+		return (int) round( $converted );
 	}
 
 	/**
@@ -315,7 +519,13 @@ class ChipWooConvertCurrency {
 	 * @return array
 	 */
 	public function apply_base_currency( $currency ) {
-		if ( $this->provider instanceof ChipOpenExchangeRate ) {
+		// OER converts any of the currencies below. With a fixed rate the
+		// merchant supplies the rate, so every currency is convertible too -
+		// the README tells merchants to ignore the provider currency list in
+		// that case. Listing MYR only made the gateway report itself as
+		// unavailable (enabled = no) on every store whose currency is not MYR,
+		// which disabled the fixed rate feature entirely.
+		if ( $this->provider instanceof ChipOpenExchangeRate || null === $this->provider ) {
 			$currency[] = 'AED';
 			$currency[] = 'AFN';
 			$currency[] = 'ALL';
@@ -513,8 +723,6 @@ class ChipWooConvertCurrency {
 			$currency[] = 'USD';
 			$currency[] = 'VND';
 			$currency[] = 'SDR';
-		} elseif ( null === $this->provider ) {
-			$currency[] = 'MYR';
 		}
 
 		return $currency;
@@ -524,22 +732,78 @@ class ChipWooConvertCurrency {
 	 * Get the current conversion rate to MYR.
 	 *
 	 * @since 1.0.0
+	 * @param string|null $currency Currency the amount is expressed in. Defaults to the store currency.
 	 * @return float|int Conversion rate.
-	 * @throws Exception If the rate cannot be retrieved.
+	 * @throws Exception If the rate cannot be retrieved or is not usable.
 	 */
-	public function get_current_conversion() {
+	public function get_current_conversion( $currency = null ) {
+		$currency = ( is_string( $currency ) && '' !== $currency ) ? strtoupper( $currency ) : strtoupper( (string) get_woocommerce_currency() );
+
 		if ( null === $this->provider ) {
-			return get_option( 'wcc_fixed_rate' );
+			// The fixed rate is a single number typed by the merchant, so it only
+			// means something for the store's own currency. Applying it to another
+			// currency (a currency switcher on top of a fixed rate) converts the
+			// amount with a rate that was never meant for it.
+			if ( strtoupper( (string) get_woocommerce_currency() ) !== $currency ) {
+				throw new Exception(
+					sprintf(
+						/* translators: %1$s: currency requested, %2$s: store currency. */
+						esc_html__( 'A fixed rate can only be used for the store currency (%2$s), but %1$s was requested', 'chip-woo-convert-currency' ),
+						esc_html( $currency ),
+						esc_html( strtoupper( (string) get_woocommerce_currency() ) )
+					)
+				);
+			}
+
+			// An empty or malformed fixed rate used to multiply every price by
+			// 0, producing a zero value payment instead of an error.
+			return $this->validate_conversion_rate( get_option( 'wcc_fixed_rate' ), $currency );
 		}
 
-		$rates = $this->provider->get_rates( get_woocommerce_currency() );
-		$rates = json_decode( $rates );
+		$rates = $this->provider->get_rates( $currency );
+		$rates = json_decode( (string) $rates );
 
-		if ( $rates && ! empty( $rates->base ) && ! empty( $rates->rates ) ) {
-			return $rates->rates->MYR;
+		if ( is_object( $rates ) && ! empty( $rates->base ) && isset( $rates->rates->MYR ) ) {
+			// Fail closed when the payload is for another currency: using it
+			// would convert the amount with the wrong rate.
+			if ( strtoupper( (string) $rates->base ) !== $currency ) {
+				throw new Exception(
+					sprintf(
+						/* translators: %1$s: currency code returned by the provider, %2$s: currency code requested. */
+						esc_html__( 'Exchange rate is for %1$s but %2$s was requested', 'chip-woo-convert-currency' ),
+						esc_html( (string) $rates->base ),
+						esc_html( $currency )
+					)
+				);
+			}
+
+			return $this->validate_conversion_rate( $rates->rates->MYR, $currency );
 		}
 
 		throw new Exception( esc_html__( 'Unable to get currency conversion rates', 'chip-woo-convert-currency' ) );
+	}
+
+	/**
+	 * Ensure a conversion rate is a positive number.
+	 *
+	 * @since 1.3.4
+	 * @param mixed  $rate     Rate as returned by an option or a provider.
+	 * @param string $currency Currency code the rate applies to.
+	 * @return float
+	 * @throws Exception If the rate is missing, not numeric, or not positive.
+	 */
+	private function validate_conversion_rate( $rate, $currency ) {
+		if ( ! is_numeric( $rate ) || 0 >= (float) $rate ) {
+			throw new Exception(
+				sprintf(
+					/* translators: %s: currency code. */
+					esc_html__( 'Unable to get a valid currency conversion rate for %s', 'chip-woo-convert-currency' ),
+					esc_html( $currency )
+				)
+			);
+		}
+
+		return (float) $rate;
 	}
 
 	/**

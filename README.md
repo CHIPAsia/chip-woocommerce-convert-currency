@@ -11,6 +11,14 @@ Currently, the plugin has been integrated with Bank Negara Malaysia (BNM) and Op
 
 However, you may opt to define your own conversion rate instead of using the automated currency exchange rate.
 
+## Requirements
+
+- WooCommerce 8.0 or later, WordPress 6.3 or later, PHP 7.4 or later.
+- **CHIP for WooCommerce 2.2.3 or later** when this plugin converts payments. Since 2.2.3 the gateway
+  compares a paid purchase with the order before completing it; this plugin records the converted
+  amount and currency it sent, and answers that check, so converted orders complete instead of being
+  left on hold. With an older CHIP for WooCommerce there is no such check and nothing changes.
+
 ## Configuration
 
 By default, the plugin will work as-is upon activation. However, you may tweak the configuration to fit your business needs. The configuration is available in **WooCommerce → Settings → General → CHIP Convert Currency API Options**.

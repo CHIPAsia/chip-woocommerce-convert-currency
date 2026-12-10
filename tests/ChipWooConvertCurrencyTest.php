@@ -242,4 +242,337 @@ class ChipWooConvertCurrencyTest extends PHPUnit\Framework\TestCase {
 		$provider = ChipOpenExchangeRate::get_instance( 'test-key' );
 		$this->assertInstanceOf( 'ChipOpenExchangeRate', $provider );
 	}
+
+	/**
+	 * Set the private charge properties via reflection.
+	 *
+	 * @param float $percent   Percentage multiplier (e.g. 1.05 for 5%).
+	 * @param int   $fixed_cent Fixed charge in cents.
+	 */
+	private function set_charges( $percent, $fixed_cent ): void {
+		$reflection = new ReflectionClass( 'ChipWooConvertCurrency' );
+
+		foreach ( array(
+			'charge_percent'    => $percent,
+			'charge_fixed_cent' => $fixed_cent,
+		) as $name => $value ) {
+			$property = $reflection->getProperty( $name );
+			$property->setAccessible( true );
+			$property->setValue( $this->get_instance(), $value );
+		}
+	}
+
+	/**
+	 * Build a purchase params array like the gateway hands to the filter.
+	 *
+	 * @param string $currency  Purchase currency.
+	 * @param array  $products  Product line items (price/quantity).
+	 * @param int    $total     Order total in cents.
+	 * @return array
+	 */
+	private function purchase_params( $currency, $products, $total ) {
+		return array(
+			'purchase' => array(
+				'currency'       => $currency,
+				'products'       => $products,
+				'total_override' => $total,
+			),
+		);
+	}
+
+	/**
+	 * Build a provider stub that returns a rate per base currency.
+	 *
+	 * @param array $rates Map of currency code to MYR rate.
+	 * @param bool  $mirror_base Whether the payload base echoes the request.
+	 * @return object
+	 */
+	private function rate_provider( $rates, $mirror_base = true ) {
+		return new class( $rates, $mirror_base ) {
+			/** @var array */
+			public $seen = array();
+
+			/** @var array */
+			private $rates;
+
+			/** @var bool */
+			private $mirror_base;
+
+			/**
+			 * Constructor.
+			 *
+			 * @param array $rates       Map of currency code to MYR rate.
+			 * @param bool  $mirror_base Whether the payload base echoes the request.
+			 */
+			public function __construct( $rates, $mirror_base ) {
+				$this->rates       = $rates;
+				$this->mirror_base = $mirror_base;
+			}
+
+			/**
+			 * Return a provider payload for the requested currency.
+			 *
+			 * @param string $currency Base currency.
+			 * @return string
+			 */
+			public function get_rates( $currency ) {
+				$this->seen[] = $currency;
+
+				return json_encode(
+					array(
+						'base'  => $this->mirror_base ? $currency : 'USD',
+						'rates' => array( 'MYR' => isset( $this->rates[ $currency ] ) ? $this->rates[ $currency ] : 0 ),
+					)
+				);
+			}
+		};
+	}
+
+	/**
+	 * Test that conversion emits integer cents (the CHIP API unit).
+	 */
+	public function test_purchase_parameter_converts_to_integer_cents() {
+		$this->set_provider( null );
+		$this->set_charges( 1, 0 );
+		global $_test_options;
+		$_test_options['wcc_fixed_rate'] = '4.5';
+
+		$result = $this->get_instance()->purchase_parameter(
+			$this->purchase_params( 'USD', array( array( 'price' => 1000, 'quantity' => 1 ) ), 1000 ),
+			null
+		);
+
+		$this->assertSame( 4500, $result['purchase']['products'][0]['price'], 'Line price should be integer cents in MYR.' );
+		$this->assertSame( 4500, $result['purchase']['total_override'], 'Total should be integer cents in MYR.' );
+		$this->assertSame( 'MYR', $result['purchase']['currency'] );
+	}
+
+	/**
+	 * Test that the percentage charge is applied to the converted amount.
+	 */
+	public function test_purchase_parameter_applies_percentage_charge() {
+		$this->set_provider( null );
+		$this->set_charges( 1.05, 0 );
+		global $_test_options;
+		$_test_options['wcc_fixed_rate'] = '4';
+
+		$result = $this->get_instance()->purchase_parameter(
+			$this->purchase_params( 'USD', array( array( 'price' => 1000, 'quantity' => 1 ) ), 1000 ),
+			null
+		);
+
+		$this->assertSame( 4200, $result['purchase']['total_override'] );
+	}
+
+	/**
+	 * Test that the rate is fetched for the purchase currency, not the store currency.
+	 */
+	public function test_purchase_parameter_uses_purchase_currency_for_rate() {
+		$provider = $this->rate_provider( array( 'EUR' => 4.8, 'USD' => 4.5 ) );
+		$this->set_provider( $provider );
+		$this->set_charges( 1, 0 );
+		global $_test_options;
+		$_test_options['__woocommerce_currency__'] = 'USD';
+
+		$result = $this->get_instance()->purchase_parameter(
+			$this->purchase_params( 'EUR', array( array( 'price' => 1000, 'quantity' => 1 ) ), 1000 ),
+			null
+		);
+
+		$this->assertSame( array( 'EUR' ), $provider->seen, 'The provider should be asked for the purchase currency.' );
+		$this->assertSame( 4800, $result['purchase']['total_override'] );
+	}
+
+	/**
+	 * Test that a payload for another currency fails closed instead of converting.
+	 */
+	public function test_purchase_parameter_rejects_rate_for_another_currency() {
+		$this->set_provider( $this->rate_provider( array( 'EUR' => 4.8 ), false ) );
+		$this->set_charges( 1, 0 );
+
+		$this->expectException( Exception::class );
+
+		$this->get_instance()->purchase_parameter(
+			$this->purchase_params( 'EUR', array( array( 'price' => 1000, 'quantity' => 1 ) ), 1000 ),
+			null
+		);
+	}
+
+	/**
+	 * Test that a missing fixed rate errors instead of charging zero.
+	 */
+	public function test_get_current_conversion_throws_when_fixed_rate_is_empty() {
+		$this->set_provider( null );
+		global $_test_options;
+		$_test_options['wcc_fixed_rate'] = '';
+
+		$this->expectException( Exception::class );
+
+		$this->get_instance()->get_current_conversion( 'USD' );
+	}
+
+	/**
+	 * Test that a non-positive fixed rate errors instead of charging zero.
+	 */
+	public function test_get_current_conversion_throws_when_fixed_rate_is_not_positive() {
+		$this->set_provider( null );
+		global $_test_options;
+		$_test_options['wcc_fixed_rate'] = '-4.5';
+
+		$this->expectException( Exception::class );
+
+		$this->get_instance()->get_current_conversion( 'USD' );
+	}
+
+	/**
+	 * Test that a provider reporting a zero rate errors instead of charging zero.
+	 */
+	public function test_get_current_conversion_throws_when_provider_rate_is_zero() {
+		$this->set_provider( $this->rate_provider( array( 'USD' => 0 ) ) );
+
+		$this->expectException( Exception::class );
+
+		$this->get_instance()->get_current_conversion( 'USD' );
+	}
+
+	/**
+	 * Test that the fixed charge is charged once, on the order total, not per item.
+	 */
+	public function test_purchase_parameter_applies_fixed_charge_once() {
+		$this->set_provider( null );
+		$this->set_charges( 1, 100 );
+		global $_test_options;
+		$_test_options['wcc_fixed_rate'] = '4';
+
+		$result = $this->get_instance()->purchase_parameter(
+			$this->purchase_params(
+				'USD',
+				array(
+					array( 'price' => 1000, 'quantity' => 1 ),
+					array( 'price' => 1000, 'quantity' => 1 ),
+				),
+				2000
+			),
+			null
+		);
+
+		$this->assertSame( 4000, $result['purchase']['products'][0]['price'], 'Line items should not carry the fixed charge.' );
+		$this->assertSame( 4000, $result['purchase']['products'][1]['price'], 'Line items should not carry the fixed charge.' );
+		$this->assertSame( 8100, $result['purchase']['total_override'], 'The fixed charge should be added exactly once.' );
+	}
+
+	/**
+	 * Test that a zero amount stays zero so free trials are not charged a fee.
+	 */
+	public function test_purchase_parameter_keeps_zero_amount_at_zero() {
+		$this->set_provider( null );
+		$this->set_charges( 1, 100 );
+		global $_test_options;
+		$_test_options['wcc_fixed_rate'] = '4';
+
+		$result = $this->get_instance()->purchase_parameter(
+			$this->purchase_params( 'USD', array( array( 'price' => 0, 'quantity' => 1 ) ), 0 ),
+			null
+		);
+
+		$this->assertSame( 0, $result['purchase']['products'][0]['price'] );
+		$this->assertSame( 0, $result['purchase']['total_override'], 'A zero amount must not become the fixed charge.' );
+	}
+
+	/**
+	 * Test that params without the expected keys are returned untouched.
+	 */
+	public function test_purchase_parameter_tolerates_missing_keys() {
+		$instance = $this->get_instance();
+
+		$this->assertSame( array(), $instance->purchase_parameter( array(), null ) );
+
+		$this->set_provider( null );
+		$this->set_charges( 1, 0 );
+		global $_test_options;
+		$_test_options['wcc_fixed_rate'] = '4';
+
+		$result = $instance->purchase_parameter(
+			array(
+				'purchase' => array(
+					'currency'       => 'USD',
+					'total_override' => 1000,
+				),
+			),
+			null
+		);
+
+		$this->assertSame( 4000, $result['purchase']['total_override'] );
+	}
+
+	/**
+	 * Test that a fixed rate supports currencies other than MYR.
+	 */
+	public function test_apply_base_currency_with_fixed_rate_supports_non_myr() {
+		$this->set_provider( null );
+		$result = $this->get_instance()->apply_base_currency( array( 'MYR' ) );
+
+		$this->assertContains( 'USD', $result, 'Fixed rate should support any currency the merchant can convert.' );
+		$this->assertContains( 'EUR', $result );
+	}
+
+	/**
+	 * Test that BNM rates are cached per base currency.
+	 */
+	public function test_bnm_rates_are_cached_per_currency() {
+		$provider = ChipBNMAPI::get_instance();
+
+		// Only the EUR entry exists in the cache.
+		set_transient(
+			'wc_chip_amount_converter_bnm_EUR',
+			wp_json_encode(
+				array(
+					'base'  => 'EUR',
+					'rates' => array( 'MYR' => 4.8 ),
+				)
+			),
+			60
+		);
+
+		$this->assertFalse( $provider->get_rates( 'USD' ), 'A cached EUR rate must not be served for USD.' );
+
+		$usd_payload = wp_json_encode(
+			array(
+				'base'  => 'USD',
+				'rates' => array( 'MYR' => 4.5 ),
+			)
+		);
+		set_transient( 'wc_chip_amount_converter_bnm_USD', $usd_payload, 60 );
+
+		$this->assertSame( $usd_payload, $provider->get_rates( 'USD' ), 'The cached USD payload should be returned.' );
+	}
+
+	/**
+	 * Test that OER does not cache an unusable response.
+	 */
+	public function test_oer_does_not_cache_invalid_response() {
+		$provider = ChipOpenExchangeRate::get_instance( 'test-key' );
+
+		// The HTTP stubs return an empty body, which is not a usable rate payload.
+		$this->assertFalse( $provider->get_rates( 'GBP' ) );
+		$this->assertFalse( get_transient( 'wc_chip_amount_converter_oer_GBP' ), 'An invalid payload must not be cached.' );
+	}
+
+	/**
+	 * Test that OER caches are keyed per base currency.
+	 */
+	public function test_oer_rates_are_cached_per_currency() {
+		$provider = ChipOpenExchangeRate::get_instance( 'test-key' );
+		$payload  = wp_json_encode(
+			array(
+				'base'  => 'AUD',
+				'rates' => array( 'MYR' => 3.1 ),
+			)
+		);
+
+		set_transient( 'wc_chip_amount_converter_oer_AUD', $payload, 60 );
+
+		$this->assertSame( $payload, $provider->get_rates( 'AUD' ), 'The cached AUD payload should be returned.' );
+		$this->assertFalse( $provider->get_rates( 'EUR' ), 'A cached AUD payload must not be served for EUR.' );
+	}
 }
