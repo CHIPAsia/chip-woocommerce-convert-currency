@@ -25,7 +25,12 @@ jobs:
 
       - name: Create release zip
         run: |
-          git archive HEAD --format=zip --output=chip-woo-convert-currency.zip
+          # WordPress installs a plugin zip by its single top-level folder. Without
+          # the --prefix the files sit at the archive root and WordPress invents a
+          # folder name (chip-woo-convert-currency-XXXXXX), so every install adds a
+          # new copy instead of updating the existing one.
+          git archive HEAD --format=zip --prefix=chip-woo-convert-currency/ --output=chip-woo-convert-currency.zip
+          unzip -l chip-woo-convert-currency.zip | head -5
           echo "✅ Created chip-woo-convert-currency.zip"
 
       - name: Extract changelog for release notes
