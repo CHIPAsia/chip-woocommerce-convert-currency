@@ -3,7 +3,7 @@ Contributors: chipasia
 Tags: chip
 Requires at least: 6.3
 Tested up to: 7.2
-Stable tag: 1.3.3
+Stable tag: 1.3.4
 Requires PHP: 7.4
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -18,8 +18,14 @@ Convert unsupported currency to MYR for CHIP for WooCommerce.
 
 == Changelog ==
 
-= 1.3.3 2026-12-02 =
-* Compatibility - Tested up to WooCommerce 11.3, WordPress 7.2 (RC4 verified) and PHP 8.6; no code changes.
+= 1.3.4 2026-12-10 =
+* Fixed - Converted orders now complete instead of being left on hold when CHIP for WooCommerce 2.2.3 or later is installed: the converted amount and currency are recorded on the order and confirmed when the payment callback arrives.
+* Fixed - An empty or invalid fixed rate no longer converts every price to RM 0.00; checkout reports an error instead of taking a zero payment.
+* Fixed - The exchange rate is fetched for the currency being charged, and cached per currency, instead of always using the store currency's rate for every currency.
+* Fixed - The fixed charge is applied once to the order total instead of once per line item and per unit, and a zero amount (free trial, saved-card verification) stays zero.
+* Fixed - Amounts are sent to the gateway as integer cents instead of floats.
+* Fixed - Fixed Rate is available on stores whose currency is not MYR, and refuses a currency the store does not use instead of applying the wrong rate.
+* Fixed - A conversion failure is logged before checkout reports it, so a subscription renewal that stops can be diagnosed.
 
 [See changelog for all versions](https://raw.githubusercontent.com/CHIPAsia/chip-woocommerce-convert-currency/main/changelog.txt).
 
